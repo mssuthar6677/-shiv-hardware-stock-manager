@@ -320,6 +320,22 @@ app.put("/api/data", requireAuth, async (req, res) => {
 
 const distPath = path.join(__dirname, "dist");
 
+// Digital Asset Links - lets the Android app open without the browser address bar
+app.get("/.well-known/assetlinks.json", (req, res) => {
+  res.type("application/json").send(JSON.stringify([
+    {
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: {
+        namespace: "android_app",
+        package_name: "com.onrender.shiv_hardware_stock_manager.twa",
+        sha256_cert_fingerprints: [
+          "D3:F2:F8:45:35:A2:50:B6:4B:B2:36:EE:54:BC:40:29:CA:A8:0D:04:CA:71:B6:2A:92:5C:C3:D6:2E:97:82:1D"
+        ]
+      }
+    }
+  ]));
+});
+
 app.use(express.static(distPath));
 
 app.get(/.*/, (req, res) => {
