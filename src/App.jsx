@@ -18,12 +18,19 @@ const EMPTY = {
 
 const arr = (value) => Array.isArray(value) ? value : [];
 const num = (value) => Number(value) || 0;
+const MAX_BULK_FILE_BYTES = 2 * 1024 * 1024;
 
 const makeId = () =>
   globalThis.crypto?.randomUUID?.() ||
   `${Date.now()}-${Math.random()}`;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const localDateKey = (value) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+const today = () => localDateKey(new Date());
 
 const formatDate = (value) => {
   if (!value) return '—';
@@ -99,6 +106,7 @@ function normalizeProduct(product) {
       name: product,
       category: '',
       price: 0,
+      openBoxAllowed: false,
     };
   }
 
@@ -107,6 +115,7 @@ function normalizeProduct(product) {
     name: product?.name || '',
     category: product?.category || '',
     price: num(product?.price),
+    openBoxAllowed: Boolean(product?.openBoxAllowed),
   };
 }
 
@@ -121,6 +130,49 @@ function normalizeData(raw = {}) {
       ? arr(raw.units)
       : EMPTY.units,
   };
+}
+
+function calculateHistoricalOutPcs(entries, outs) {
+  const lots = new Map();
+  entries.forEach((entry) => {
+    const pcsPerBox = Math.max(1, num(entry.pcs) || 1);
+    const key = [entry.product || 'Unknown', entry.supplier || '', entry.category || '', pcsPerBox].join('::');
+    const lot = lots.get(key) || { key, product: entry.product || 'Unknown', supplier: entry.supplier || '', category: entry.category || '', pcsPerBox, remainingPcs: 0 };
+    lot.remainingPcs += num(entry.boxes) * pcsPerBox;
+    lots.set(key, lot);
+  });
+
+  const result = new Map();
+  [...lots.values()].forEach((lot) => { lot.remainingPcs = Math.max(0, lot.remainingPcs); });
+  for (const out of outs) {
+    const matching = [...lots.values()].filter((lot) => lot.product === out.product && (!out.supplier || lot.supplier === out.supplier) && (!out.category || lot.category === out.category) && (out.mode !== 'open-box' || !out.stockKey || lot.key === out.stockKey)).sort((a, b) => a.key.localeCompare(b.key));
+    let pcs = 0;
+    if (out.mode === 'open-box') {
+      let remaining = num(out.quantityPcs ?? out.boxes);
+      for (const lot of matching) {
+        const used = Math.min(lot.remainingPcs, remaining);
+        lot.remainingPcs -= used;
+        pcs += used;
+        remaining -= used;
+        if (remaining <= 0) break;
+      }
+      if (!matching.length) pcs = num(out.quantityPcs ?? out.boxes);
+    } else {
+      let remaining = num(out.boxes);
+      for (const lot of matching) {
+        const wholeBoxes = Math.floor(lot.remainingPcs / lot.pcsPerBox);
+        const usedBoxes = Math.min(wholeBoxes, remaining);
+        const usedPcs = usedBoxes * lot.pcsPerBox;
+        lot.remainingPcs -= usedPcs;
+        pcs += usedPcs;
+        remaining -= usedBoxes;
+        if (remaining <= 0) break;
+      }
+      if (!matching.length && Number.isFinite(Number(out.quantityPcs))) pcs = num(out.quantityPcs);
+    }
+    result.set(out.id, pcs);
+  }
+  return result;
 }
 
 // --------------------
@@ -176,6 +228,7 @@ export default function App() {
     category: '',
     price: '',
     newCategory: '',
+    openBoxAllowed: false,
   });
 
   const [form, setForm] = useState({
@@ -196,6 +249,8 @@ const [out, setOut] = useState({
   staffName: '',
   boxes: '',
   note: '',
+  mode: 'boxes',
+  stockKey: '',
 });
 
   // PDF/report controls
@@ -204,6 +259,10 @@ const [out, setOut] = useState({
   const [showParty, setShowParty] = useState(true);
   const [showPrice, setShowPrice] = useState(true);
   const [pdfOnlyAvailable, setPdfOnlyAvailable] = useState(false);
+  const [summaryMode, setSummaryMode] = useState('daily');
+  const [summaryDate, setSummaryDate] = useState(today());
+  const [summaryMonth, setSummaryMonth] = useState(today().slice(0, 7));
+  const [showOpenBoxList, setShowOpenBoxList] = useState(true);
   const [editingStockIn, setEditingStockIn] = useState(null);
   const [editingStockOut, setEditingStockOut] = useState(null);
 
@@ -545,6 +604,7 @@ const [out, setOut] = useState({
       name,
       category,
       price,
+      openBoxAllowed: Boolean(productDraft.openBoxAllowed),
     };
 
     const success = await save({
@@ -559,6 +619,7 @@ const [out, setOut] = useState({
         category: '',
         price: '',
         newCategory: '',
+        openBoxAllowed: false,
       });
     }
   }
@@ -585,6 +646,23 @@ const [out, setOut] = useState({
       ),
     });
   }
+
+  async function setProductOpenBoxPermission(product, allowed) {
+    const savedProducts = data.products.map(normalizeProduct);
+    const existing = savedProducts.find((item) => item.name.toLowerCase() === product.name.toLowerCase());
+    const updated = existing
+      ? { ...existing, openBoxAllowed: allowed }
+      : { ...product, openBoxAllowed: allowed };
+    const products = existing
+      ? savedProducts.map((item) => item.name.toLowerCase() === product.name.toLowerCase() ? updated : item)
+      : [...savedProducts, updated];
+    await save({ ...data, products }, `${product.name}: Open Box ${allowed ? 'permission on' : 'permission off'}`);
+  }
+
+  const openBoxProducts = useMemo(
+    () => productList.filter((item) => item.openBoxAllowed),
+    [productList]
+  );
 
  
   // --------------------
@@ -639,10 +717,8 @@ const [out, setOut] = useState({
 
     const batches = [...map.values()];
 
-    // Deduct older Stock Out records by box quantity.
+    // Apply full-box issues and piece-level Open Box issues to stock lots.
     data.outs.forEach((outEntry) => {
-      let remainingBoxes = num(outEntry.boxes);
-
       const matching = batches
         .filter((batch) => {
           if (batch.product !== outEntry.product) return false;
@@ -657,15 +733,33 @@ const [out, setOut] = useState({
             batch.category !== outEntry.category
           ) return false;
 
+          if (outEntry.mode === 'open-box' && outEntry.stockKey) {
+            return batch.key === outEntry.stockKey;
+          }
+
           return true;
         })
         .sort((a, b) => a.key.localeCompare(b.key));
 
+      if (outEntry.mode === 'open-box') {
+        let remainingPcs = num(outEntry.quantityPcs ?? outEntry.boxes);
+        for (const batch of matching) {
+          if (remainingPcs <= 0) break;
+          const availablePcs = Math.max(0, batch.incomingPcs - batch.outgoingPcs);
+          const usedPcs = Math.min(availablePcs, remainingPcs);
+          batch.outgoingPcs += usedPcs;
+          remainingPcs -= usedPcs;
+        }
+        return;
+      }
+
+      let remainingBoxes = num(outEntry.boxes);
+
       for (const batch of matching) {
         if (remainingBoxes <= 0) break;
 
-        const availableBoxes =
-          batch.incoming - batch.outgoing;
+        const availablePcs = Math.max(0, batch.incomingPcs - batch.outgoingPcs);
+        const availableBoxes = Math.floor(availablePcs / batch.pcsPerBox);
 
         const usedBoxes = Math.min(
           Math.max(0, availableBoxes),
@@ -684,11 +778,13 @@ const [out, setOut] = useState({
       const available = batch.incoming - batch.outgoing;
       const availablePcs =
         batch.incomingPcs - batch.outgoingPcs;
+      const availableBoxes = Math.floor(Math.max(0, availablePcs) / batch.pcsPerBox);
 
       return {
         ...batch,
-        available,
+        available: Math.min(available, availableBoxes),
         availablePcs,
+        loosePcs: Math.max(0, availablePcs) % batch.pcsPerBox,
         totalInAmount:
           batch.incomingPcs * batch.price,
         totalOutAmount:
@@ -780,21 +876,6 @@ const [out, setOut] = useState({
 
   function downloadBulkTemplate() {
     const workbook = XLSX.utils.book_new();
-    const instructions = [
-      ['SHIV HARDWARE — BULK STOCK IN TEMPLATE'],
-      ['Stock In tab mein har product/party ki entry alag row mein bharein.'],
-      ['Product aur Boxes zaroori hain. Baaki columns khaali chhod sakte hain.'],
-      ['Party, Category, Unit aur Product ki nayi values upload ke baad app mein apne aap jud jayengi.'],
-      ['Boxes = kitne box aaye; PCS per Box = har box mein kitne piece; Rate per PCS = ek piece ka kharid rate (₹).'],
-      ['Unit ke udaharan: PCS, Pair, Set, Box, Dozen. Apni zaroorat ka naya unit bhi likh sakte hain.'],
-      ['Note optional hai. Stock-in date upload ke din ki tareekh hogi.'],
-      ['Udaharan: Stock In tab mein Product=Hammer, Category=Tools, Party=ABC Traders, Unit=Box, Boxes=5, PCS per Box=10, Rate per PCS=25.'],
-      ['Upload se pehle Stock In tab ke headings ko na badlein.'],
-    ];
-    const instructionSheet = XLSX.utils.aoa_to_sheet(instructions);
-    instructionSheet['!cols'] = [{ wch: 112 }];
-    XLSX.utils.book_append_sheet(workbook, instructionSheet, 'Instructions');
-
     const stockSheet = XLSX.utils.aoa_to_sheet([[
       'Product', 'Category', 'Party', 'Unit', 'Boxes',
       'PCS per Box', 'Rate per PCS', 'Note',
@@ -817,6 +898,9 @@ const [out, setOut] = useState({
     setBulkImportSummary('');
 
     try {
+      if (file.size > MAX_BULK_FILE_BYTES) {
+        throw new Error('Excel file 2 MB se badi hai. Upload se pehle file size 2 MB ya usse kam karein.');
+      }
       const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
       const sheet = workbook.Sheets['Stock In'];
       if (!sheet) {
@@ -945,27 +1029,32 @@ const [out, setOut] = useState({
   // STOCK OUT
   // --------------------
 
+  const outProduct = productList.find((item) => item.name === out.product);
+  const openBoxAllowed = Boolean(outProduct?.openBoxAllowed);
+  const outStockCandidates = useMemo(
+    () => stock.filter((item) => item.product === out.product && item.availablePcs > 0 && (!out.supplier || item.supplier === out.supplier)),
+    [stock, out.product, out.supplier]
+  );
+
   const availableForOut = useMemo(() => {
     if (!out.product) return 0;
 
-    return stock
-      .filter((item) => {
-        if (item.product !== out.product) return false;
-
-        if (
-          out.supplier &&
-          item.supplier !== out.supplier
-        ) return false;
-
-        return true;
-      })
-      .reduce((sum, item) => sum + item.available, 0);
-  }, [stock, out.product, out.supplier]);
+    const candidates = outStockCandidates;
+    if (out.mode === 'open-box') {
+      const selected = candidates.find((item) => item.key === out.stockKey) || (candidates.length === 1 ? candidates[0] : null);
+      return selected?.availablePcs || 0;
+    }
+    return candidates.reduce((sum, item) => sum + item.available, 0);
+  }, [out.product, out.mode, out.stockKey, outStockCandidates]);
 
   async function addOut(event) {
     event.preventDefault();
      
     const quantity = num(out.boxes);
+
+    if (out.mode === 'open-box' && !openBoxAllowed) {
+      return setNotice('Is product ke liye Open Box permission nahi hai. Products mein pehle permission on karein.');
+    }
 
     if (!out.product || quantity <= 0) {
       return setNotice('Product aur quantity select karein');
@@ -978,11 +1067,16 @@ const [out, setOut] = useState({
     }
      
     
-const record = {
+    if (out.mode === 'open-box' && outStockCandidates.length > 1 && !out.stockKey) {
+      return setNotice('Open Box stock lot / party select karein');
+    }
+
+    const record = {
   ...out,
   id: makeId(),
   staffName: out.staffName.trim(),
-  boxes: quantity,
+      boxes: out.mode === 'open-box' ? 0 : quantity,
+      quantityPcs: out.mode === 'open-box' ? quantity : undefined,
   createdAt: new Date().toISOString(),
 };
 
@@ -999,6 +1093,8 @@ const record = {
       staffName: '',
       boxes: '',
       note: '',
+      mode: 'boxes',
+      stockKey: '',
       });
     }
   }
@@ -1022,7 +1118,7 @@ const record = {
       product: record.product || '',
       supplier: record.supplier || '',
       staffName: record.staffName || '',
-      boxes: record.boxes || 1,
+      boxes: record.mode === 'open-box' ? (record.quantityPcs ?? record.boxes ?? 1) : (record.boxes || 1),
       note: record.note || '',
     });
   }
@@ -1092,41 +1188,10 @@ const record = {
       return setNotice('Stock Out record nahi mila');
     }
 
-    let available = 0;
-
-    const sameProduct =
-      originalRecord.product === editingStockOut.product;
-
-    const sameSupplier =
-      (originalRecord.supplier || '') ===
-      (editingStockOut.supplier || '');
-
-    if (sameProduct && sameSupplier) {
-      available =
-        availableForOut + num(originalRecord.boxes);
-    } else {
-      available = stock
-        .filter((item) => {
-          if (
-            item.product !== editingStockOut.product
-          ) {
-            return false;
-          }
-
-          if (
-            editingStockOut.supplier &&
-            item.supplier !== editingStockOut.supplier
-          ) {
-            return false;
-          }
-
-          return true;
-        })
-        .reduce(
-          (sum, item) => sum + item.available,
-          0
-        );
-    }
+    const isOpenBox = originalRecord.mode === 'open-box';
+    const matchingStock = stock.filter((item) => item.product === editingStockOut.product && (!editingStockOut.supplier || item.supplier === editingStockOut.supplier) && (!isOpenBox || !originalRecord.stockKey || item.key === originalRecord.stockKey));
+    const originalQuantity = isOpenBox ? num(originalRecord.quantityPcs ?? originalRecord.boxes) : num(originalRecord.boxes);
+    const available = matchingStock.reduce((sum, item) => sum + (isOpenBox ? item.availablePcs : item.available), 0) + (originalRecord.product === editingStockOut.product ? originalQuantity : 0);
 
     if (quantity > available) {
       return setNotice(
@@ -1139,7 +1204,8 @@ const record = {
       product: editingStockOut.product.trim(),
       supplier: editingStockOut.supplier.trim(),
       staffName: editingStockOut.staffName.trim(),
-      boxes: quantity,
+      boxes: isOpenBox ? 0 : quantity,
+      quantityPcs: isOpenBox ? quantity : undefined,
       note: editingStockOut.note || '',
     };
 
@@ -1404,9 +1470,7 @@ const filteredHistoryEntries = useMemo(() => {
   return [...data.entries]
     .reverse()
     .filter((item) => {
-      const itemDate = item.createdAt
-        ? new Date(item.createdAt).toISOString().slice(0, 10)
-        : '';
+      const itemDate = localDateKey(item.createdAt);
 
       if (historyFromDate && itemDate < historyFromDate) {
         return false;
@@ -1449,9 +1513,7 @@ const filteredHistoryOuts = useMemo(() => {
   return [...data.outs]
     .reverse()
     .filter((item) => {
-      const itemDate = item.createdAt
-        ? new Date(item.createdAt).toISOString().slice(0, 10)
-        : '';
+      const itemDate = localDateKey(item.createdAt);
 
       if (historyFromDate && itemDate < historyFromDate) {
         return false;
@@ -1485,6 +1547,53 @@ const filteredHistoryOuts = useMemo(() => {
   historyFromDate,
   historyToDate,
 ]);
+
+const summaryRows = useMemo(() => {
+  const outPcsById = calculateHistoricalOutPcs(data.entries, data.outs);
+  const rows = [
+    ...data.entries.map((item) => ({
+      id: `in-${item.id}`,
+      createdAt: item.createdAt,
+      date: localDateKey(item.createdAt),
+      type: 'Stock In',
+      product: item.product || '—',
+      party: item.supplier || '—',
+      staff: '—',
+      quantity: `${num(item.boxes)} Box`,
+      pcs: num(item.boxes) * Math.max(1, num(item.pcs) || 1),
+      note: item.note || '—',
+    })),
+    ...data.outs.map((item) => ({
+      id: `out-${item.id}`,
+      createdAt: item.createdAt,
+      date: localDateKey(item.createdAt),
+      type: item.mode === 'open-box' ? 'Open Box Stock Out' : 'Stock Out',
+      product: item.product || '—',
+      party: item.supplier || '—',
+      staff: item.staffName || '—',
+      quantity: item.mode === 'open-box' ? `${num(item.quantityPcs ?? item.boxes)} PCS` : `${num(item.boxes)} Box`,
+      pcs: outPcsById.get(item.id) || 0,
+      note: item.note || '—',
+    })),
+  ];
+  return rows
+    .filter((item) => item.date && (summaryMode === 'daily' ? item.date === summaryDate : item.date.slice(0, 7) === summaryMonth))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+}, [data.entries, data.outs, summaryMode, summaryDate, summaryMonth]);
+
+const summaryTotals = useMemo(() => summaryRows.reduce((totals, item) => {
+  if (item.type === 'Stock In') {
+    totals.inCount += 1;
+    totals.inPcs += item.pcs;
+    totals.inBoxes += num(item.quantity.split(' ')[0]);
+  } else {
+    totals.outCount += 1;
+    totals.outPcs += item.pcs;
+    if (item.type === 'Open Box Stock Out') totals.openBoxPcs += item.pcs;
+    else totals.outBoxes += num(item.quantity.split(' ')[0]);
+  }
+  return totals;
+}, { inCount: 0, outCount: 0, inPcs: 0, outPcs: 0, inBoxes: 0, outBoxes: 0, openBoxPcs: 0 }), [summaryRows]);
 
   // --------------------
   // PDF REPORT
@@ -1578,6 +1687,7 @@ const filteredHistoryOuts = useMemo(() => {
     ['stock', 'Current Stock'],
     ['history', 'History'],
     ['masters', 'Products'],
+    ['summary', 'Summary'],
     ['reports', 'Reports'],
     ['backup', 'Backup'],
   ];
@@ -1597,6 +1707,7 @@ const exportExcel = () => {
   'PCS / Box',
   'Available Stock',
   'Available PCS',
+  'Loose PCS',
   ...(showPrice
     ? ['Rate / PCS', 'Total Amount']
     : []),
@@ -1609,6 +1720,7 @@ const exportExcel = () => {
   item.pcsPerBox,
   item.available,
   item.availablePcs,
+  item.loosePcs,
   ...(showPrice
     ? [item.price, item.availableAmount]
     : []),
@@ -1626,6 +1738,7 @@ const exportExcel = () => {
   ...(showParty ? [{ wch: 24 }] : []),
   { wch: 12 },
   { wch: 16 },
+  { wch: 14 },
   { wch: 16 },
   ...(showPrice ? [{ wch: 14 }, { wch: 18 }] : []),
 ];
@@ -1926,6 +2039,9 @@ const printReport = () => {
                           ...out,
                           product: event.target.value,
                           supplier: '',
+                          mode: 'boxes',
+                          stockKey: '',
+                          boxes: '',
                         })
                       }
                       required
@@ -1933,13 +2049,36 @@ const printReport = () => {
                     <datalist id="stock-out-product-options">
                       {[...new Set(
                         stock
-                          .filter((item) => item.available > 0)
+                          .filter((item) => item.availablePcs > 0 && (item.available > 0 || productList.some((product) => product.name === item.product && product.openBoxAllowed)))
                           .map((item) => item.product)
                       )].sort().map((item) => (
                         <option key={item} value={item} />
                       ))}
                     </datalist>
                   </label>
+
+                  {openBoxAllowed && (
+                    <label>
+                      Stock-out type
+                      <select value={out.mode} onChange={(event) => {
+                        const mode = event.target.value;
+                        setOut({ ...out, mode, stockKey: mode === 'open-box' && outStockCandidates.length === 1 ? outStockCandidates[0].key : '', boxes: '' });
+                      }}>
+                        <option value="boxes">Full boxes</option>
+                        <option value="open-box">Open Box (loose PCS)</option>
+                      </select>
+                    </label>
+                  )}
+
+                  {out.mode === 'open-box' && outStockCandidates.length > 1 && (
+                    <label>
+                      Stock lot / Party
+                      <select value={out.stockKey} onChange={(event) => setOut({ ...out, stockKey: event.target.value, boxes: '' })} required>
+                        <option value="">Select stock lot</option>
+                        {outStockCandidates.map((item) => <option key={item.key} value={item.key}>{item.supplier || 'No party'} · {item.pcsPerBox} PCS/Box · {item.availablePcs} PCS available</option>)}
+                      </select>
+                    </label>
+                  )}
 
                   
 <label>
@@ -1971,17 +2110,18 @@ const printReport = () => {
 </label>
 
                   <label>
-                    Available Quantity
+                    {out.mode === 'open-box' ? 'Available Pieces' : 'Available Boxes'}
                     <div className="readonly">
                       {availableForOut}
                     </div>
                   </label>
 
                   <label>
-                    Boxes / Quantity
+                    {out.mode === 'open-box' ? 'Pieces to issue' : 'Boxes to issue'}
                     <input
                       type="number"
                       min="1"
+                      step="1"
                       max={availableForOut}
                       value={out.boxes}
                       onChange={(event) =>
@@ -2219,9 +2359,11 @@ const printReport = () => {
                     <thead>
                       <tr>
                         <th>Date</th>
+                        <th>Type</th>
                         <th>Product</th>
-                        <th>staffName</th>
-                        <th>Qty</th>
+                        <th>Party</th>
+                        <th>Staff</th>
+                        <th>Quantity</th>
                         <th>Note</th>
                         <th></th>
                       </tr>
@@ -2231,9 +2373,11 @@ const printReport = () => {
                       {filteredHistoryOuts.map((item) => (
                         <tr key={item.id}>
                           <td>{formatDate(item.createdAt)}</td>
+                          <td>{item.mode === 'open-box' ? 'Open Box' : 'Full Box'}</td>
                           <td>{item.product}</td>
+                          <td>{item.supplier || '—'}</td>
                           <td>{item.staffName || '—'}</td>
-                          <td>{item.boxes}</td>
+                          <td>{item.mode === 'open-box' ? `${num(item.quantityPcs ?? item.boxes)} PCS (Open Box)` : `${item.boxes} Box`}</td>
                           <td>{item.note || '—'}</td>
                           <td>
                             <button
@@ -2341,6 +2485,15 @@ const printReport = () => {
                       />
                     </label>
 
+                    <label className="price-toggle">
+                      <input
+                        type="checkbox"
+                        checked={productDraft.openBoxAllowed}
+                        onChange={(event) => setProductDraft({ ...productDraft, openBoxAllowed: event.target.checked })}
+                      />
+                      Allow Open Box stock-out for this product
+                    </label>
+
                     <button disabled={busy}>
                       {busy ? 'Saving…' : 'Add Product'}
                     </button>
@@ -2375,6 +2528,7 @@ const printReport = () => {
             <th>Product</th>
             <th>Category</th>
             <th>Default Price</th>
+            <th>Open Box permission</th>
             <th></th>
           </tr>
         </thead>
@@ -2385,6 +2539,12 @@ const printReport = () => {
               <td>{item.name}</td>
               <td>{item.category || '—'}</td>
               <td>{money(item.price)}</td>
+              <td>
+                <label className="price-toggle">
+                  <input type="checkbox" checked={item.openBoxAllowed} onChange={(event) => setProductOpenBoxPermission(item, event.target.checked)} disabled={busy} />
+                  {item.openBoxAllowed ? 'Allowed' : 'Off'}
+                </label>
+              </td>
               <td>
                 <button
                   type="button"
@@ -2401,6 +2561,23 @@ const printReport = () => {
     </div>
   )}
 </section>
+
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Open Box Products</h2>
+                      <span className="muted">Only these products can be issued as loose pieces ({openBoxProducts.length})</span>
+                    </div>
+                    <button type="button" className="list-toggle-btn" onClick={() => setShowOpenBoxList((previous) => !previous)}>
+                      {showOpenBoxList ? 'Hide list' : 'Show list'}
+                    </button>
+                  </div>
+                  {showOpenBoxList && (openBoxProducts.length ? (
+                    <div className="category-list">
+                      {openBoxProducts.map((item) => <span className="category-pill" key={item.id}>{item.name}</span>)}
+                    </div>
+                  ) : <p className="empty-state">Abhi kisi product ke liye Open Box permission on nahi hai. Product List mein permission on karein.</p>)}
+                </section>
 
                 <div className="master-grid">
   {[
@@ -2520,6 +2697,52 @@ const printReport = () => {
                 {backupNotice && <div className="backup-notice">{backupNotice}</div>}
                 <div className="backup-warning">
                   Backup file ko phone/PC ke saath Google Drive mein bhi rakhein. Restore karte waqt app ka data replace hoga; restore se pehle app khud purane data ki ek safety copy rakhega.
+                </div>
+              </section>
+            )}
+
+            {page === 'summary' && (
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Daily / Monthly Stock Summary</h2>
+                    <p className="muted">All products and stock movements, including Open Box entries.</p>
+                  </div>
+                </div>
+                <div className="filters">
+                  <label>
+                    Summary period
+                    <select value={summaryMode} onChange={(event) => setSummaryMode(event.target.value)}>
+                      <option value="daily">Day-wise</option>
+                      <option value="monthly">Month-wise</option>
+                    </select>
+                  </label>
+                  {summaryMode === 'daily' ? (
+                    <label>Date<input type="date" value={summaryDate} onChange={(event) => setSummaryDate(event.target.value)} /></label>
+                  ) : (
+                    <label>Month<input type="month" value={summaryMonth} onChange={(event) => setSummaryMonth(event.target.value)} /></label>
+                  )}
+                </div>
+                <div className="calculation">
+                  <div><span>Stock In</span><strong>{summaryTotals.inBoxes} boxes · {summaryTotals.inPcs} PCS</strong></div>
+                  <div><span>Full-box Stock Out</span><strong>{summaryTotals.outBoxes} boxes · {summaryTotals.outPcs - summaryTotals.openBoxPcs} PCS</strong></div>
+                  <div><span>Open Box Stock Out</span><strong>{summaryTotals.openBoxPcs} PCS</strong></div>
+                  <div><span>Net Movement</span><strong>{summaryTotals.inPcs - summaryTotals.outPcs} PCS</strong></div>
+                  <div><span>Entries</span><strong>{summaryTotals.inCount + summaryTotals.outCount}</strong></div>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead><tr><th>Date / Time</th><th>Type</th><th>Product</th><th>Party</th><th>Staff</th><th>Quantity</th><th>PCS Movement</th><th>Note</th></tr></thead>
+                    <tbody>
+                      {summaryRows.map((item) => (
+                        <tr key={item.id}>
+                          <td>{formatDate(item.createdAt)}</td><td>{item.type}</td><td>{item.product}</td><td>{item.party}</td><td>{item.staff}</td><td>{item.quantity}</td>
+                          <td>{item.type === 'Stock In' ? '+' : '−'}{item.pcs}</td><td>{item.note}</td>
+                        </tr>
+                      ))}
+                      {!summaryRows.length && <tr><td colSpan="8" className="empty">Is period mein koi stock movement nahi mila.</td></tr>}
+                    </tbody>
+                  </table>
                 </div>
               </section>
             )}
@@ -2928,6 +3151,7 @@ const printReport = () => {
                   Product
                   <input
                     value={editingStockOut.product}
+                    readOnly={editingStockOut.mode === 'open-box'}
                     onChange={(event) =>
                       setEditingStockOut({
                         ...editingStockOut,
@@ -2942,6 +3166,7 @@ const printReport = () => {
                   Party / Supplier
                   <input
                     value={editingStockOut.supplier}
+                    readOnly={editingStockOut.mode === 'open-box'}
                     onChange={(event) =>
                       setEditingStockOut({
                         ...editingStockOut,
@@ -2965,10 +3190,11 @@ const printReport = () => {
                 </label>
 
                 <label>
-                  Box / Quantity
+                  {editingStockOut.mode === 'open-box' ? 'Pieces (Open Box)' : 'Boxes'}
                   <input
                     type="number"
                     min="1"
+                    step="1"
                     value={editingStockOut.boxes}
                     onChange={(event) =>
                       setEditingStockOut({
@@ -3101,6 +3327,7 @@ const printReport = () => {
               <th>Out Boxes</th>
               <th>Out PCS</th>
               <th>Available Boxes</th>
+              <th>Loose PCS</th>
               <th>Available PCS</th>
               {showPrice && <th>PCS Rate</th>}
               {showPrice && <th>Available Amount</th>}
@@ -3121,6 +3348,7 @@ const printReport = () => {
                 <td>{item.outgoing}</td>
                 <td>{item.outgoingPcs}</td>
                 <td>{item.available}</td>
+                <td>{item.loosePcs}</td>
                 <td><b>{item.availablePcs}</b></td>
                 {showPrice && (
                   <td>{money(item.price)}</td>
