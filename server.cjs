@@ -164,6 +164,11 @@ async function initDB() {
 // HEALTH CHECK
 // --------------------
 
+// Lightweight ping (does NOT touch the database) - for free uptime monitors
+app.get("/api/ping", (req, res) => {
+  res.type("text").send("ok");
+});
+
 app.get("/api/health", async (req, res) => {
   try {
     await pool.query("SELECT NOW()");
