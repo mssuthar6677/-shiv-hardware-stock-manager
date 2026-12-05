@@ -247,6 +247,7 @@ export default function App() {
     pcs: '1',
     price: '',
     note: '',
+    openBoxAllowed: false,
   });
 
   
@@ -814,7 +815,7 @@ const [out, setOut] = useState({
 
   function selectProductForStockIn(name) {
     const selected = productList.find(
-      (item) => item.name === name
+      (item) => item.name.toLowerCase() === name.trim().toLowerCase()
     );
 
     setForm((previous) => ({
@@ -824,6 +825,7 @@ const [out, setOut] = useState({
       price: selected?.price
         ? String(selected.price)
         : previous.price,
+      openBoxAllowed: Boolean(selected?.openBoxAllowed),
     }));
   }
 
@@ -838,8 +840,9 @@ const [out, setOut] = useState({
 
     const productName = form.product.trim();
 
+    const { openBoxAllowed, ...stockInFields } = form;
     const entry = {
-      ...form,
+      ...stockInFields,
       id: makeId(),
       product: productName,
       boxes: num(form.boxes),
@@ -864,10 +867,30 @@ const [out, setOut] = useState({
       ? [...data.suppliers, supplier]
       : data.suppliers;
 
+    const products = data.products.map(normalizeProduct);
+    const existingProductIndex = products.findIndex((item) => item.name.toLowerCase() === productName.toLowerCase());
+    if (existingProductIndex >= 0) {
+      products[existingProductIndex] = {
+        ...products[existingProductIndex],
+        category: category || products[existingProductIndex].category,
+        price: num(form.price) || products[existingProductIndex].price,
+        openBoxAllowed: Boolean(openBoxAllowed),
+      };
+    } else {
+      products.push({
+        id: makeId(),
+        name: productName,
+        category,
+        price: num(form.price),
+        openBoxAllowed: Boolean(openBoxAllowed),
+      });
+    }
+
     const success = await save({
   ...data,
   categories,
   suppliers,
+  products,
   entries: [...data.entries, entry],
 }, 'Stock In successfully save ho gaya');
 
@@ -878,6 +901,7 @@ const [out, setOut] = useState({
         boxes: '',
         price: '',
         note: '',
+        openBoxAllowed: false,
       }));
     }
   }
@@ -886,13 +910,13 @@ const [out, setOut] = useState({
     const workbook = XLSX.utils.book_new();
     const stockSheet = XLSX.utils.aoa_to_sheet([[
       'Product', 'Category', 'Party', 'Unit', 'Boxes',
-      'PCS per Box', 'Rate per PCS', 'Note',
+      'PCS per Box', 'Rate per PCS', 'Note', 'Open Box',
     ]]);
     stockSheet['!cols'] = [
       { wch: 26 }, { wch: 20 }, { wch: 24 }, { wch: 14 },
-      { wch: 12 }, { wch: 15 }, { wch: 16 }, { wch: 32 },
+      { wch: 12 }, { wch: 15 }, { wch: 16 }, { wch: 32 }, { wch: 14 },
     ];
-    stockSheet['!autofilter'] = { ref: 'A1:H1' };
+    stockSheet['!autofilter'] = { ref: 'A1:I1' };
     XLSX.utils.book_append_sheet(workbook, stockSheet, 'Stock In');
     XLSX.writeFile(workbook, 'Shiv-Hardware-Bulk-Stock-Template.xlsx');
   }
@@ -935,6 +959,7 @@ const [out, setOut] = useState({
         pcs: ['pcsperbox', 'piecesperbox', 'pcsbox', 'piecesbox'],
         price: ['rateperpcs', 'rateperpiece', 'priceperpcs', 'rate', 'price'],
         note: ['note', 'notes', 'remark', 'remarks'],
+        openBox: ['openbox', 'allowopenbox', 'openboxallowed'],
       };
       const column = Object.fromEntries(Object.entries(aliases).map(([key, names]) => [
         key,
@@ -958,13 +983,24 @@ const [out, setOut] = useState({
         const pcs = pcsText ? importNumber(value('pcs')) : 1;
         const priceText = String(value('price') ?? '').trim();
         const price = priceText ? importNumber(value('price')) : 0;
+        const openBoxText = String(value('openBox') ?? '').trim().toLowerCase();
+        let openBoxAllowed = null;
+        let validOpenBox = true;
+        if (openBoxText) {
+          if (['yes', 'y', 'true', '1', 'on'].includes(openBoxText)) openBoxAllowed = true;
+          else if (['no', 'n', 'false', '0', 'off'].includes(openBoxText)) openBoxAllowed = false;
+          else {
+            validOpenBox = false;
+            errors.push(`Row ${line}: Open Box mein sirf Yes ya No bharein; khaali bhi chhod sakte hain.`);
+          }
+        }
 
         if (!product) errors.push(`Row ${line}: Product ka naam bharein.`);
         if (!Number.isFinite(boxes) || boxes <= 0) errors.push(`Row ${line}: Boxes mein 0 se badi quantity bharein.`);
         if (!Number.isFinite(pcs) || pcs <= 0) errors.push(`Row ${line}: PCS per Box mein 0 se badi quantity ya khaali value rakhein.`);
         if (!Number.isFinite(price) || price < 0) errors.push(`Row ${line}: Rate per PCS mein sahi zero ya usse badi rakam bharein.`);
 
-        if (product && Number.isFinite(boxes) && boxes > 0 && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0) {
+        if (product && Number.isFinite(boxes) && boxes > 0 && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0 && validOpenBox) {
           imported.push({
             product,
             category: String(value('category') ?? '').trim(),
@@ -974,7 +1010,21 @@ const [out, setOut] = useState({
             pcs,
             price,
             note: String(value('note') ?? '').trim(),
+            openBoxAllowed,
+            sourceRow: line,
           });
+        }
+      });
+
+      const permissionByProduct = new Map();
+      imported.forEach((item) => {
+        if (item.openBoxAllowed === null) return;
+        const key = item.product.toLowerCase();
+        const previous = permissionByProduct.get(key);
+        if (previous && previous.value !== item.openBoxAllowed) {
+          errors.push(`Row ${item.sourceRow}: ${item.product} ke liye Excel mein Open Box ka Yes/No alag-alag hai. Ek hi setting rakhein.`);
+        } else if (!previous) {
+          permissionByProduct.set(key, { value: item.openBoxAllowed, sourceRow: item.sourceRow });
         }
       });
 
@@ -992,23 +1042,24 @@ const [out, setOut] = useState({
       const normalizedImport = imported.map((item) => {
         const key = item.product.toLowerCase();
         const existing = productMap.get(key);
+        const explicitPermission = permissionByProduct.get(key)?.value;
         if (existing) {
           if (!existing.category && item.category) existing.category = item.category;
           if (!existing.price && item.price) existing.price = item.price;
+          if (explicitPermission !== undefined) existing.openBoxAllowed = explicitPermission;
           return { ...item, product: existing.name };
         }
-        const product = { id: makeId(), name: item.product, category: item.category, price: item.price };
+        const product = { id: makeId(), name: item.product, category: item.category, price: item.price, openBoxAllowed: explicitPermission ?? false };
         products.push(product);
         productMap.set(key, product);
         return item;
       });
 
       const timestamp = new Date().toISOString();
-      const entries = normalizedImport.map((item) => ({
-        ...item,
-        id: makeId(),
-        createdAt: timestamp,
-      }));
+      const entries = normalizedImport.map((item) => {
+        const { openBoxAllowed: _openBoxAllowed, sourceRow: _sourceRow, ...entry } = item;
+        return { ...entry, id: makeId(), createdAt: timestamp };
+      });
       const categories = addUniqueNames(data.categories, normalizedImport.map((item) => item.category).filter(Boolean));
       const suppliers = addUniqueNames(data.suppliers, normalizedImport.map((item) => item.supplier).filter(Boolean));
       const units = addUniqueNames(data.units, normalizedImport.map((item) => item.unit).filter(Boolean));
@@ -1024,7 +1075,8 @@ const [out, setOut] = useState({
 
       if (success) {
         const newProducts = products.length - data.products.length;
-        setBulkImportSummary(`${entries.length} stock entries save hui. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue.`);
+        const newlyEnabled = [...permissionByProduct.values()].filter((item) => item.value).length;
+        setBulkImportSummary(`${entries.length} stock entries save hui. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue. Excel se ${newlyEnabled} product ke liye Open Box enabled hua.`);
       }
     } catch (error) {
       setNotice(error.message || 'Excel file read nahi ho saki.');
@@ -1950,6 +2002,7 @@ const printReport = () => {
                 <div className="bulk-import-help">
                   <strong>File mein kya bharein?</strong>
                   <p><b>Product</b> aur <b>Boxes</b> zaroori hain. Category, Party, Unit, PCS per Box, Rate per PCS aur Note optional hain.</p>
+                  <p><b>Open Box</b> mein Yes/No likhein. Naye product ke liye khaali ka matlab Off; existing product ke liye khaali chhodne par purani setting bani rahegi.</p>
                   <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
                 </div>
 
@@ -1981,6 +2034,16 @@ const printReport = () => {
                         <option key={item.id} value={item.name} />
                       ))}
                     </datalist>
+                  </label>
+
+                  <label className="price-toggle stock-in-openbox-toggle">
+                    <input
+                      type="checkbox"
+                      checked={form.openBoxAllowed}
+                      onChange={(event) => setForm({ ...form, openBoxAllowed: event.target.checked })}
+                      disabled={busy}
+                    />
+                    Allow Open Box for this product
                   </label>
                   
 <label>

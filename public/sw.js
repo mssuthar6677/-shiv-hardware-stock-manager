@@ -1,5 +1,5 @@
 // Simple service worker: app shell cache. API calls (/api) are never cached.
-const CACHE = "shiv-stock-v1";
+const CACHE = "shiv-stock-v2";
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/"])));
