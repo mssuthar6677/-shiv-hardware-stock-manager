@@ -148,6 +148,110 @@
     width: 100%;
   }
 }
+
+/* Shiv Hardware visual refresh: green, clean inventory workspace */
+:root {
+  --sh-green: #00a86b;
+  --sh-green-dark: #087c52;
+  --sh-ink: #18251f;
+  --sh-muted: #76847c;
+  --sh-line: #e8eee9;
+  --sh-canvas: #f5f8f6;
+}
+
+body { background: var(--sh-canvas); color: var(--sh-ink); }
+.app-shell { min-height: 100vh; display: flex; background: var(--sh-canvas); }
+.sidebar {
+  width: 252px; flex: 0 0 252px; padding: 27px 17px 20px; gap: 28px;
+  background: #fff; border-right: 1px solid var(--sh-line); color: var(--sh-ink);
+}
+.brand { padding: 0 9px 23px; border-bottom: 1px solid var(--sh-line); gap: 11px; }
+.brand-logo { width: 45px; height: 45px; display: block; flex: 0 0 45px; position: relative; overflow: hidden; border-radius: 13px; background: #fff; border: 1px solid var(--sh-line); }
+.brand-logo img { position: absolute; width: 92px; height: 92px; max-width: none; left: -23px; top: -22px; }
+.brand span { color: var(--sh-ink); font-weight: 800; letter-spacing: -.35px; }
+.brand small { color: #87948c; font-size: 11px; font-weight: 500; margin-top: 3px; }
+.sidebar nav { gap: 5px; }
+.sidebar nav button {
+  min-height: 45px; padding: 0 13px; border: 0; border-radius: 10px; text-align: left;
+  color: #66746c; background: transparent; font-weight: 600; font-size: 14px;
+}
+.sidebar nav button::before { display: inline-block; width: 24px; margin-right: 9px; color: #8a978f; font-size: 15px; text-align: center; }
+.sidebar nav button:nth-child(1)::before { content: '◫'; }
+.sidebar nav button:nth-child(2)::before { content: '＋'; }
+.sidebar nav button:nth-child(3)::before { content: '↗'; }
+.sidebar nav button:nth-child(4)::before { content: '▤'; }
+.sidebar nav button:nth-child(5)::before { content: '◷'; }
+.sidebar nav button:nth-child(6)::before { content: '□'; }
+.sidebar nav button:nth-child(7)::before { content: '▥'; }
+.sidebar nav button.active { color: var(--sh-green-dark); background: #eaf8f1; font-weight: 700; }
+.sidebar nav button.active::before { color: var(--sh-green); }
+.logout-btn { margin-top: auto; border: 1px solid var(--sh-line); border-radius: 10px; color: #66746c; background: #fff; min-height: 42px; font-weight: 600; }
+.main-content { width: min(1440px, 100%); margin: 0 auto; padding: 34px clamp(20px, 4vw, 58px) 48px; gap: 23px; }
+.topbar { padding: 0 0 20px; border-bottom: 1px solid var(--sh-line); }
+.topbar h1 { margin: 0 0 5px; font-family: 'Segoe UI', Arial, sans-serif; font-size: 27px; line-height: 1.2; font-weight: 750; letter-spacing: -.6px; color: var(--sh-ink); }
+.topbar p { color: var(--sh-muted); font-size: 13px; }
+.status { padding: 8px 12px; border-radius: 30px; color: var(--sh-green-dark); background: #eaf8f1; font-size: 12px; font-weight: 700; }
+.dashboard-grid { gap: 16px; }
+.stat-card, .panel, .welcome-card { border: 1px solid var(--sh-line); border-radius: 16px; box-shadow: 0 5px 18px rgba(20, 50, 35, .035); }
+.stat-card { min-height: 118px; padding: 21px 22px; background: #fff; gap: 10px; }
+.stat-card span { color: var(--sh-muted); font-weight: 600; font-size: 13px; }
+.stat-card strong { color: var(--sh-ink); font-size: 29px; font-weight: 750; letter-spacing: -.7px; }
+.stat-card:nth-of-type(2) strong { color: var(--sh-green-dark); }
+.welcome-card { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 28px 30px; color: white; background: linear-gradient(115deg, #087c52, #00a86b); }
+.welcome-card .eyebrow { display: block; color: #c4f5de; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; margin-bottom: 9px; }
+.welcome-card h2 { margin: 0 0 7px; color: white; font-size: 23px; font-weight: 750; letter-spacing: -.45px; }
+.welcome-card p { color: #e2f8ed; font-size: 13px; }
+.welcome-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.welcome-actions button { min-height: 42px; padding: 0 16px; border: 0; border-radius: 9px; background: white; color: #087c52; font-weight: 700; font-size: 13px; }
+.welcome-actions .welcome-secondary { color: white; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.32); }
+.panel { padding: 23px; background: #fff; }
+.panel h2 { color: var(--sh-ink); font-size: 17px; font-weight: 750; }
+.panel-heading { margin-bottom: 16px; }
+.muted { color: var(--sh-muted); font-size: 12px; }
+.notice { border: 1px solid #d4eee1; border-radius: 11px; background: #effaf4; color: #087c52; }
+input, select, textarea { border-color: #dce6df !important; border-radius: 9px !important; }
+input:focus, select:focus, textarea:focus { border-color: var(--sh-green) !important; box-shadow: 0 0 0 3px rgba(0,168,107,.12) !important; outline: none; }
+.primary, .product-master-form button, .pdf-controls button, .edit-save-btn { background: var(--sh-green) !important; }
+.primary:hover, .product-master-form button:hover, .pdf-controls button:hover { background: var(--sh-green-dark) !important; }
+table th { background: #f4f8f5 !important; color: #69786f !important; }
+table td, table th { border-color: var(--sh-line) !important; }
+
+.login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 22px; background: radial-gradient(ellipse at 50% 0%, #e3f8ec 0%, #f5f8f6 56%); }
+.login-card { width: min(430px, 100%); padding: 34px; border: 1px solid var(--sh-line); border-radius: 22px; background: white; box-shadow: 0 18px 55px rgba(23, 54, 38, .09); }
+.login-logo { height: 105px; display: grid; place-items: center; overflow: hidden; margin: -12px auto 10px; }
+.login-logo img { width: 190px; height: 190px; object-fit: contain; }
+.login-card .login-eyebrow { color: var(--sh-green-dark); font-size: 10px; font-weight: 800; letter-spacing: 1.3px; text-align: center; }
+.login-card h1 { margin: 7px 0; color: var(--sh-ink); text-align: center; font-size: 25px; font-weight: 750; letter-spacing: -.5px; }
+.login-card .login-subtitle { margin: 0 0 22px; color: var(--sh-muted); text-align: center; font-size: 13px; }
+.login-card label { color: #47564d; font-size: 12px; font-weight: 700; }
+.login-card input { min-height: 45px; margin-top: 7px; }
+.login-card button { width: 100%; min-height: 46px; margin-top: 8px; border: 0; border-radius: 10px; color: #fff; background: var(--sh-green); font-weight: 700; }
+.login-card .notice { margin-top: 12px; padding: 10px; font-size: 13px; }
+
+@media (max-width: 760px) {
+  .app-shell { display: flex; flex-direction: column; padding-bottom: 72px; }
+  .sidebar { position: fixed; z-index: 100; inset: auto 0 0; width: 100%; height: 67px; flex: none; padding: 5px 6px; border-top: 1px solid var(--sh-line); border-right: 0; box-shadow: 0 -5px 20px rgba(15,50,30,.06); }
+  .brand, .logout-btn { display: none; }
+  .sidebar nav { width: 100%; height: 100%; display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+  .sidebar nav button { min-width: 69px; min-height: 54px; flex: 1 0 69px; padding: 4px 2px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1px; border-radius: 9px; text-align: center; font-size: 10px; }
+  .sidebar nav button::before { width: auto; margin: 0; font-size: 16px; line-height: 18px; }
+  .main-content { padding: 20px 14px 24px; gap: 17px; }
+  .topbar { flex-direction: row; align-items: center; padding-bottom: 14px; }
+  .topbar h1 { font-size: 22px; }
+  .topbar p { font-size: 11px; }
+  .status { padding: 7px 9px; font-size: 10px; }
+  .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .dashboard-grid .wide { grid-column: 1 / -1; }
+  .welcome-card { align-items: flex-start; flex-direction: column; padding: 21px; gap: 18px; }
+  .welcome-card h2 { font-size: 20px; }
+  .welcome-card p { max-width: 280px; line-height: 1.5; }
+  .welcome-actions { width: 100%; }
+  .welcome-actions button { flex: 1; padding: 0 10px; }
+  .stat-card { min-height: 100px; padding: 14px; border-radius: 13px; }
+  .stat-card span { font-size: 11px; }
+  .stat-card strong { font-size: 23px; }
+  .panel { padding: 16px; }
+}
 /* ================================
    SHIV HARDWARE — PRINT / PDF FIX
 ================================ */

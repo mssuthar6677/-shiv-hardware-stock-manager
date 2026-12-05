@@ -1172,10 +1172,11 @@ const filteredHistoryOuts = useMemo(() => {
     return (
       <main className="login-wrap">
         <form className="login-card" onSubmit={login}>
-          <div className="login-mark">SH</div>
+          <div className="login-logo"><img src="/shiv-hardware-logo.jpeg" alt="Shiv Hardware" /></div>
 
-          <h1>Shiv Hardware</h1>
-          <p>Stock Manager Login</p>
+          <p className="login-eyebrow">INVENTORY MANAGEMENT</p>
+          <h1>Welcome back</h1>
+          <p className="login-subtitle">Sign in to manage your stock</p>
 
           <label>
             Username
@@ -1216,13 +1217,13 @@ const filteredHistoryOuts = useMemo(() => {
   }
 
   const nav = [
-    ['dashboard', 'Dashboard'],
+    ['dashboard', 'Overview'],
     ['in', 'Stock In'],
     ['out', 'Stock Out'],
     ['stock', 'Current Stock'],
     ['history', 'History'],
-    ['masters', 'Product Master'],
-    ['reports', 'PDF Reports'],
+    ['masters', 'Products'],
+    ['reports', 'Reports'],
   ];
 
   // --------------------
@@ -1294,7 +1295,7 @@ const printReport = () => {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <b>SH</b>
+          <b className="brand-logo"><img src="/shiv-hardware-logo.jpeg" alt="" /></b>
           <span>
             Shiv Hardware
             <small>Stock Manager</small>
@@ -1327,7 +1328,7 @@ const printReport = () => {
             <h1>
               {nav.find((item) => item[0] === page)?.[1]}
             </h1>
-            <p>Inventory management</p>
+            <p>Namaste, welcome to your store</p>
           </div>
 
           <span className="status">
@@ -1350,6 +1351,17 @@ const printReport = () => {
 
             {page === 'dashboard' && (
               <div className="dashboard-grid">
+                <section className="welcome-card wide">
+                  <div>
+                    <span className="eyebrow">SHIV HARDWARE · INVENTORY</span>
+                    <h2>Your stock, at a glance</h2>
+                    <p>Track products, stock movement and low inventory in one place.</p>
+                  </div>
+                  <div className="welcome-actions">
+                    <button type="button" onClick={() => setPage('in')}>＋ Add stock</button>
+                    <button type="button" className="welcome-secondary" onClick={() => setPage('stock')}>View inventory <span>→</span></button>
+                  </div>
+                </section>
                 {[
                   ['Products', productList.length],
                   ['Available Qty', totalAvailable],
