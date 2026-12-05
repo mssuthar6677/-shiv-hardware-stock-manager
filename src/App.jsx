@@ -31,6 +31,11 @@ const localDateKey = (value) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
 const today = () => localDateKey(new Date());
+const shiftMonthKey = (monthKey, amount) => {
+  const date = new Date(`${monthKey}-01T00:00:00`);
+  date.setMonth(date.getMonth() + amount);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+};
 
 const formatDate = (value) => {
   if (!value) return '—';
@@ -198,6 +203,8 @@ export default function App() {
 
   const [data, setData] = useState(EMPTY);
   const [page, setPage] = useState('dashboard');
+  const [operationTab, setOperationTab] = useState('in');
+  const [inventoryTab, setInventoryTab] = useState('stock');
 
   const [search, setSearch] = useState('');
   const [historySearch, setHistorySearch] = useState('');
@@ -259,9 +266,10 @@ const [out, setOut] = useState({
   const [showParty, setShowParty] = useState(true);
   const [showPrice, setShowPrice] = useState(true);
   const [pdfOnlyAvailable, setPdfOnlyAvailable] = useState(false);
-  const [summaryMode, setSummaryMode] = useState('daily');
-  const [summaryDate, setSummaryDate] = useState(today());
-  const [summaryMonth, setSummaryMonth] = useState(today().slice(0, 7));
+  const [reportMonth, setReportMonth] = useState(today().slice(0, 7));
+  const [lookbackMonths, setLookbackMonths] = useState(3);
+  const [targetMonths, setTargetMonths] = useState(3);
+  const [minimumMonths, setMinimumMonths] = useState(1);
   const [showOpenBoxList, setShowOpenBoxList] = useState(true);
   const [editingStockIn, setEditingStockIn] = useState(null);
   const [editingStockOut, setEditingStockOut] = useState(null);
@@ -1548,52 +1556,88 @@ const filteredHistoryOuts = useMemo(() => {
   historyToDate,
 ]);
 
-const summaryRows = useMemo(() => {
+const smartAnalysis = useMemo(() => {
   const outPcsById = calculateHistoricalOutPcs(data.entries, data.outs);
-  const rows = [
-    ...data.entries.map((item) => ({
-      id: `in-${item.id}`,
-      createdAt: item.createdAt,
-      date: localDateKey(item.createdAt),
-      type: 'Stock In',
-      product: item.product || '—',
-      party: item.supplier || '—',
-      staff: '—',
-      quantity: `${num(item.boxes)} Box`,
-      pcs: num(item.boxes) * Math.max(1, num(item.pcs) || 1),
-      note: item.note || '—',
-    })),
-    ...data.outs.map((item) => ({
-      id: `out-${item.id}`,
-      createdAt: item.createdAt,
-      date: localDateKey(item.createdAt),
-      type: item.mode === 'open-box' ? 'Open Box Stock Out' : 'Stock Out',
-      product: item.product || '—',
-      party: item.supplier || '—',
-      staff: item.staffName || '—',
-      quantity: item.mode === 'open-box' ? `${num(item.quantityPcs ?? item.boxes)} PCS` : `${num(item.boxes)} Box`,
-      pcs: outPcsById.get(item.id) || 0,
-      note: item.note || '—',
-    })),
-  ];
-  return rows
-    .filter((item) => item.date && (summaryMode === 'daily' ? item.date === summaryDate : item.date.slice(0, 7) === summaryMonth))
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-}, [data.entries, data.outs, summaryMode, summaryDate, summaryMonth]);
+  const closedMonths = Array.from({ length: Number(lookbackMonths) }, (_, index) => shiftMonthKey(reportMonth, index - Number(lookbackMonths)));
+  const trendMonths = [...closedMonths, reportMonth];
+  const outByMonth = new Map(trendMonths.map((month) => [month, 0]));
+  const inByMonth = new Map(trendMonths.map((month) => [month, 0]));
+  const outByProduct = new Map();
+  const monthOutByProduct = new Map();
+  const outMonthsByProduct = new Map();
+  const openBoxByMonth = new Map(trendMonths.map((month) => [month, 0]));
 
-const summaryTotals = useMemo(() => summaryRows.reduce((totals, item) => {
-  if (item.type === 'Stock In') {
-    totals.inCount += 1;
-    totals.inPcs += item.pcs;
-    totals.inBoxes += num(item.quantity.split(' ')[0]);
-  } else {
-    totals.outCount += 1;
-    totals.outPcs += item.pcs;
-    if (item.type === 'Open Box Stock Out') totals.openBoxPcs += item.pcs;
-    else totals.outBoxes += num(item.quantity.split(' ')[0]);
-  }
-  return totals;
-}, { inCount: 0, outCount: 0, inPcs: 0, outPcs: 0, inBoxes: 0, outBoxes: 0, openBoxPcs: 0 }), [summaryRows]);
+  data.outs.forEach((item) => {
+    const month = localDateKey(item.createdAt).slice(0, 7);
+    const pcs = outPcsById.get(item.id) || 0;
+    if (outByMonth.has(month)) outByMonth.set(month, outByMonth.get(month) + pcs);
+    if (month === reportMonth && item.mode === 'open-box') openBoxByMonth.set(month, openBoxByMonth.get(month) + pcs);
+    if (closedMonths.includes(month)) {
+      outByProduct.set(item.product, (outByProduct.get(item.product) || 0) + pcs);
+      if (!outMonthsByProduct.has(item.product)) outMonthsByProduct.set(item.product, new Set());
+      outMonthsByProduct.get(item.product).add(month);
+    }
+    if (month === reportMonth) monthOutByProduct.set(item.product, (monthOutByProduct.get(item.product) || 0) + pcs);
+  });
+  data.entries.forEach((item) => {
+    const month = localDateKey(item.createdAt).slice(0, 7);
+    if (inByMonth.has(month)) inByMonth.set(month, inByMonth.get(month) + num(item.boxes) * Math.max(1, num(item.pcs) || 1));
+  });
+
+  const rows = productList.map((product) => {
+    const availablePcs = stock.filter((item) => item.product === product.name).reduce((sum, item) => sum + item.availablePcs, 0);
+    const historicalUsePcs = outByProduct.get(product.name) || 0;
+    const observedMonths = outMonthsByProduct.get(product.name);
+    const firstObservedMonth = observedMonths ? closedMonths.findIndex((month) => observedMonths.has(month)) : -1;
+    const effectiveMonths = firstObservedMonth >= 0 ? closedMonths.length - firstObservedMonth : Number(lookbackMonths);
+    const averageMonthlyUse = historicalUsePcs / Math.max(1, effectiveMonths);
+    const minimumStockPcs = Math.ceil(averageMonthlyUse * Number(minimumMonths));
+    const targetStockPcs = Math.ceil(averageMonthlyUse * Number(targetMonths));
+    const recommendedOrderPcs = Math.max(0, targetStockPcs - availablePcs);
+    const status = historicalUsePcs === 0
+      ? 'No recent usage'
+      : availablePcs <= minimumStockPcs
+        ? 'Order now'
+        : recommendedOrderPcs > 0
+          ? 'Plan order'
+          : 'Healthy';
+    return {
+      ...product,
+      availablePcs,
+      historicalUsePcs,
+      effectiveMonths: historicalUsePcs > 0 ? effectiveMonths : 0,
+      averageMonthlyUse,
+      minimumStockPcs,
+      targetStockPcs,
+      recommendedOrderPcs,
+      monthUsePcs: monthOutByProduct.get(product.name) || 0,
+      status,
+    };
+  }).sort((a, b) => b.recommendedOrderPcs - a.recommendedOrderPcs || b.averageMonthlyUse - a.averageMonthlyUse || a.name.localeCompare(b.name));
+
+  const ranked = [...rows].filter((item) => item.historicalUsePcs > 0).sort((a, b) => b.averageMonthlyUse - a.averageMonthlyUse);
+  const maxTrend = Math.max(1, ...trendMonths.map((month) => outByMonth.get(month) || 0));
+  return {
+    rows,
+    trend: trendMonths.map((month) => ({
+      month,
+      label: new Date(`${month}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' }),
+      stockOutPcs: outByMonth.get(month) || 0,
+      stockInPcs: inByMonth.get(month) || 0,
+      barHeight: Math.max(4, Math.round(((outByMonth.get(month) || 0) / maxTrend) * 100)),
+    })),
+    monthlyOutPcs: outByMonth.get(reportMonth) || 0,
+    monthlyInPcs: inByMonth.get(reportMonth) || 0,
+    monthlyOpenBoxPcs: openBoxByMonth.get(reportMonth) || 0,
+    recommendedOrderPcs: rows.reduce((sum, item) => sum + item.recommendedOrderPcs, 0),
+    productsToOrder: rows.filter((item) => item.recommendedOrderPcs > 0).length,
+    fastMoving: ranked.slice(0, 3),
+    noRecentUsage: rows.filter((item) => item.historicalUsePcs === 0).length,
+    historyMonths: Number(lookbackMonths),
+    targetMonths: Number(targetMonths),
+    minimumMonths: Number(minimumMonths),
+  };
+}, [data.entries, data.outs, productList, stock, lookbackMonths, reportMonth, targetMonths, minimumMonths]);
 
   // --------------------
   // PDF REPORT
@@ -1681,13 +1725,9 @@ const summaryTotals = useMemo(() => summaryRows.reduce((totals, item) => {
 
   const nav = [
     ['dashboard', 'Overview'],
-    ['in', 'Stock In'],
-    ['bulk', 'Bulk Upload'],
-    ['out', 'Stock Out'],
-    ['stock', 'Current Stock'],
-    ['history', 'History'],
+    ['operations', 'Stock Operations'],
+    ['inventory', 'Inventory'],
     ['masters', 'Products'],
-    ['summary', 'Summary'],
     ['reports', 'Reports'],
     ['backup', 'Backup'],
   ];
@@ -1805,6 +1845,21 @@ const printReport = () => {
           </span>
         </header>
 
+        {page === 'operations' && (
+          <div className="tabs app-section-tabs" role="tablist" aria-label="Stock operations">
+            {[["in", "Stock In"], ["out", "Stock Out"], ["bulk", "Bulk Upload"]].map(([key, label]) => (
+              <button type="button" role="tab" aria-selected={operationTab === key} className={operationTab === key ? 'selected' : ''} key={key} onClick={() => { setOperationTab(key); setNotice(''); }}>{label}</button>
+            ))}
+          </div>
+        )}
+        {page === 'inventory' && (
+          <div className="tabs app-section-tabs" role="tablist" aria-label="Inventory views">
+            {[["stock", "Current Stock"], ["history", "History"], ["summary", "Smart Summary"]].map(([key, label]) => (
+              <button type="button" role="tab" aria-selected={inventoryTab === key} className={inventoryTab === key ? 'selected' : ''} key={key} onClick={() => { setInventoryTab(key); setNotice(''); }}>{label}</button>
+            ))}
+          </div>
+        )}
+
         {notice && (
           <div className="notice">
             <span>{notice}</span>
@@ -1827,8 +1882,8 @@ const printReport = () => {
                     <p>Track products, stock movement and low inventory in one place.</p>
                   </div>
                   <div className="welcome-actions">
-                    <button type="button" onClick={() => setPage('in')}>＋ Add stock</button>
-                    <button type="button" className="welcome-secondary" onClick={() => setPage('stock')}>View inventory <span>→</span></button>
+                    <button type="button" onClick={() => { setOperationTab('in'); setPage('operations'); }}>＋ Add stock</button>
+                    <button type="button" className="welcome-secondary" onClick={() => { setInventoryTab('stock'); setPage('inventory'); }}>View inventory <span>→</span></button>
                   </div>
                 </section>
                 {[
@@ -1863,7 +1918,7 @@ const printReport = () => {
             )}
 
             {/* STOCK IN */}
-            {page === 'bulk' && (
+            {page === 'operations' && operationTab === 'bulk' && (
               <section className="panel bulk-import-panel">
                 <div className="panel-heading">
                   <div>
@@ -1908,7 +1963,7 @@ const printReport = () => {
               </section>
             )}
 
-            {page === 'in' && (
+            {page === 'operations' && operationTab === 'in' && (
               <section className="panel">
                 <h2>Add Stock In</h2>
                 <form className="form-grid" onSubmit={addIn}>
@@ -2022,7 +2077,7 @@ const printReport = () => {
 
             {/* STOCK OUT */}
 
-            {page === 'out' && (
+            {page === 'operations' && operationTab === 'out' && (
               <section className="panel">
                 <h2>Stock Out</h2>
 
@@ -2156,7 +2211,7 @@ const printReport = () => {
 
             {/* CURRENT STOCK */}
 
-            {page === 'stock' && (
+            {page === 'inventory' && inventoryTab === 'stock' && (
               <section className="panel">
                 <div className="panel-heading">
                   <h2>Current Stock</h2>
@@ -2227,7 +2282,7 @@ const printReport = () => {
 
             {/* HISTORY */}
 
-            {page === 'history' && (
+            {page === 'inventory' && inventoryTab === 'history' && (
   <section className="panel">
 
     <div className="history-header">
@@ -2701,50 +2756,93 @@ const printReport = () => {
               </section>
             )}
 
-            {page === 'summary' && (
-              <section className="panel">
-                <div className="panel-heading">
-                  <div>
-                    <h2>Daily / Monthly Stock Summary</h2>
-                    <p className="muted">All products and stock movements, including Open Box entries.</p>
+            {page === 'inventory' && inventoryTab === 'summary' && (
+              <>
+                <section className="panel smart-summary-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Smart Stock Analysis</h2>
+                      <p className="muted">Product movement, minimum stock aur target ke hisaab se suggested order.</p>
+                    </div>
+                    <label>Monthly report
+                      <input type="month" value={reportMonth} onChange={(event) => setReportMonth(event.target.value)} />
+                    </label>
                   </div>
-                </div>
-                <div className="filters">
-                  <label>
-                    Summary period
-                    <select value={summaryMode} onChange={(event) => setSummaryMode(event.target.value)}>
-                      <option value="daily">Day-wise</option>
-                      <option value="monthly">Month-wise</option>
-                    </select>
-                  </label>
-                  {summaryMode === 'daily' ? (
-                    <label>Date<input type="date" value={summaryDate} onChange={(event) => setSummaryDate(event.target.value)} /></label>
-                  ) : (
-                    <label>Month<input type="month" value={summaryMonth} onChange={(event) => setSummaryMonth(event.target.value)} /></label>
-                  )}
-                </div>
-                <div className="calculation">
-                  <div><span>Stock In</span><strong>{summaryTotals.inBoxes} boxes · {summaryTotals.inPcs} PCS</strong></div>
-                  <div><span>Full-box Stock Out</span><strong>{summaryTotals.outBoxes} boxes · {summaryTotals.outPcs - summaryTotals.openBoxPcs} PCS</strong></div>
-                  <div><span>Open Box Stock Out</span><strong>{summaryTotals.openBoxPcs} PCS</strong></div>
-                  <div><span>Net Movement</span><strong>{summaryTotals.inPcs - summaryTotals.outPcs} PCS</strong></div>
-                  <div><span>Entries</span><strong>{summaryTotals.inCount + summaryTotals.outCount}</strong></div>
-                </div>
-                <div className="table-scroll">
-                  <table>
-                    <thead><tr><th>Date / Time</th><th>Type</th><th>Product</th><th>Party</th><th>Staff</th><th>Quantity</th><th>PCS Movement</th><th>Note</th></tr></thead>
-                    <tbody>
-                      {summaryRows.map((item) => (
-                        <tr key={item.id}>
-                          <td>{formatDate(item.createdAt)}</td><td>{item.type}</td><td>{item.product}</td><td>{item.party}</td><td>{item.staff}</td><td>{item.quantity}</td>
-                          <td>{item.type === 'Stock In' ? '+' : '−'}{item.pcs}</td><td>{item.note}</td>
-                        </tr>
-                      ))}
-                      {!summaryRows.length && <tr><td colSpan="8" className="empty">Is period mein koi stock movement nahi mila.</td></tr>}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+
+                  <div className="analysis-controls">
+                    <label>Average usage period
+                      <select value={lookbackMonths} onChange={(event) => setLookbackMonths(Number(event.target.value))}>
+                        <option value={3}>Previous 3 complete months</option>
+                        <option value={6}>Previous 6 complete months</option>
+                        <option value={12}>Previous 12 complete months</option>
+                      </select>
+                    </label>
+                    <label>Target stock coverage
+                      <select value={targetMonths} onChange={(event) => setTargetMonths(Number(event.target.value))}>
+                        {[1, 2, 3, 4, 6, 9, 12].map((month) => <option key={month} value={month}>{month} month{month > 1 ? 's' : ''}</option>)}
+                      </select>
+                    </label>
+                    <label>Minimum safety buffer
+                      <select value={minimumMonths} onChange={(event) => setMinimumMonths(Number(event.target.value))}>
+                        {[0, 0.5, 1, 1.5, 2].map((month) => <option key={month} value={month}>{month} month{month === 1 ? '' : 's'}</option>)}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="analysis-cards">
+                    <article className="analysis-card"><span>Stock Out · {reportMonth}</span><strong>{smartAnalysis.monthlyOutPcs.toLocaleString('en-IN')} PCS</strong><small>Open Box pieces included</small></article>
+                    <article className="analysis-card"><span>Products to order</span><strong>{smartAnalysis.productsToOrder}</strong><small>Below target stock</small></article>
+                    <article className="analysis-card"><span>Suggested order total</span><strong>{smartAnalysis.recommendedOrderPcs.toLocaleString('en-IN')} PCS</strong><small>Across all products</small></article>
+                    <article className="analysis-card"><span>Stock In · {reportMonth}</span><strong>{smartAnalysis.monthlyInPcs.toLocaleString('en-IN')} PCS</strong><small>Open Box and full boxes</small></article>
+                  </div>
+
+                  <div className="analysis-grid">
+                    <section className="analysis-subpanel">
+                      <h3>Monthly movement</h3>
+                      <p className="muted">PCS in and out, including Open Box issues.</p>
+                      <div className="analysis-legend"><span><i className="legend-in" /> Stock In</span><span><i className="legend-out" /> Stock Out</span></div>
+                      <div className="analysis-chart">
+                        {smartAnalysis.trend.map((item) => (
+                          <div className="chart-month" key={item.month} title={`${item.month}: ${item.stockOutPcs} PCS out, ${item.stockInPcs} PCS in`}>
+                            <div className="chart-bars"><span className="chart-bar chart-bar-in" style={{ height: `${Math.max(4, (item.stockInPcs / Math.max(1, ...smartAnalysis.trend.map((point) => point.stockInPcs))) * 100)}%` }} /><span className="chart-bar chart-bar-out" style={{ height: `${item.barHeight}%` }} /></div>
+                            <small>{item.label}</small>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                    <section className="analysis-subpanel">
+                      <h3>Fast-moving products</h3>
+                      {smartAnalysis.fastMoving.length ? (
+                        <ol className="fast-moving-list">
+                          {smartAnalysis.fastMoving.map((item) => <li key={item.id}><span>{item.name}</span><b>{Math.ceil(item.averageMonthlyUse).toLocaleString('en-IN')} PCS/mo</b></li>)}
+                        </ol>
+                      ) : <p className="empty-state">Pichhle complete months mein Stock Out data nahi mila.</p>}
+                      <p className="analysis-note">Average pichhle {smartAnalysis.historyMonths} poore mahino ke Stock Out se hai. Naye product mein pehle available history ke mahine use hote hain. Target = average monthly usage × target months. Minimum = average × safety buffer. Order = target stock − available stock.</p>
+                      <p className="analysis-note">Yeh app ke movement data par based calculation hai. Stock Out ko usage maana gaya hai; app isse sale ya profit nahi maanta.</p>
+                    </section>
+                  </div>
+                </section>
+
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div><h2>Product-wise order plan</h2><p className="muted">Har product ke liye on-hand, minimum aur suggested order quantity.</p></div>
+                    <span className="muted">{smartAnalysis.noRecentUsage} products with no recent usage</span>
+                  </div>
+                  <div className="table-scroll">
+                    <table>
+                      <thead><tr><th>Product</th><th>Category</th><th>Stock Out this month</th><th>Avg. usage / month</th><th>History used</th><th>Available PCS</th><th>Minimum PCS</th><th>Target stock</th><th>Suggested order</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {smartAnalysis.rows.map((item) => (
+                          <tr key={item.id}>
+                            <td>{item.name}</td><td>{item.category || '—'}</td><td>{item.monthUsePcs.toLocaleString('en-IN')} PCS</td><td>{Math.ceil(item.averageMonthlyUse).toLocaleString('en-IN')} PCS</td><td>{item.effectiveMonths ? `${item.effectiveMonths}/${smartAnalysis.historyMonths} mo` : 'No recent use'}</td><td>{item.availablePcs.toLocaleString('en-IN')} PCS</td><td>{item.minimumStockPcs.toLocaleString('en-IN')} PCS</td><td>{item.targetStockPcs.toLocaleString('en-IN')} PCS · {smartAnalysis.targetMonths} mo</td><td><b>{item.recommendedOrderPcs.toLocaleString('en-IN')} PCS</b></td><td><span className={`analysis-status ${item.status === 'Healthy' ? 'healthy' : item.status === 'No recent usage' ? 'no-usage' : 'needs-order'}`}>{item.status}</span></td>
+                          </tr>
+                        ))}
+                        {!smartAnalysis.rows.length && <tr><td colSpan="10" className="empty">Product data available nahi hai.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </>
             )}
 
             {page === 'reports' && (
