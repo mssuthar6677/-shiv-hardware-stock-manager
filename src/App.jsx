@@ -38,6 +38,58 @@ const money = (value) =>
     maximumFractionDigits: 2,
   })}`;
 
+const importHeader = (value) =>
+  String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const importNumber = (value) => {
+  if (typeof value === 'number') return value;
+  const cleaned = String(value ?? '').replace(/[₹,\s]/g, '').trim();
+  if (!cleaned) return NaN;
+  return Number(cleaned);
+};
+
+function addUniqueNames(existing, incoming) {
+  const seen = new Set(existing.map((item) => String(item).toLowerCase()));
+  return [...existing, ...incoming.filter((item) => {
+    const key = String(item).toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })];
+}
+
+function entityKey(item) {
+  return item?.id !== undefined && item?.id !== null
+    ? `id:${String(item.id)}`
+    : `value:${JSON.stringify(item)}`;
+}
+
+function diffEntities(before, after) {
+  const beforeByKey = new Map(before.map((item) => [entityKey(item), item]));
+  const afterByKey = new Map(after.map((item) => [entityKey(item), item]));
+
+  return {
+    upsert: after.filter((item) => {
+      const previous = beforeByKey.get(entityKey(item));
+      return !previous || JSON.stringify(previous) !== JSON.stringify(item);
+    }),
+    remove: before
+      .filter((item) => !afterByKey.has(entityKey(item)))
+      .map((item) => item?.id !== undefined && item?.id !== null
+        ? { id: String(item.id) }
+        : { value: item }),
+  };
+}
+
+function diffNames(before, after) {
+  const beforeKeys = new Set(before.map((item) => String(item).toLowerCase()));
+  const afterKeys = new Set(after.map((item) => String(item).toLowerCase()));
+  return {
+    add: after.filter((item) => !beforeKeys.has(String(item).toLowerCase())),
+    remove: before.filter((item) => !afterKeys.has(String(item).toLowerCase())),
+  };
+}
+
 // Legacy products were saved as strings.
 // This also supports newer product objects.
 function normalizeProduct(product) {
@@ -84,6 +136,11 @@ export default function App() {
   const [password, setPassword] = useState('');
 
   const [notice, setNotice] = useState('');
+  const [bulkImportIssues, setBulkImportIssues] = useState([]);
+  const [bulkImportSummary, setBulkImportSummary] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState('');
+  const [undoRestoreAvailable, setUndoRestoreAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
 
@@ -206,6 +263,24 @@ const [out, setOut] = useState({
     }
   }, [token, load]);
 
+  useEffect(() => {
+    if (!token || page !== 'backup') return undefined;
+    let cancelled = false;
+
+    fetch('/api/data/restore/undo-available', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((response) => response.json())
+      .then((result) => {
+        if (!cancelled) setUndoRestoreAvailable(Boolean(result.available));
+      })
+      .catch(() => {
+        if (!cancelled) setUndoRestoreAvailable(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [token, page]);
+
   async function login(event) {
     event.preventDefault();
     setBusy(true);
@@ -244,12 +319,20 @@ const [out, setOut] = useState({
     setNotice('');
 
     const payload = normalizeData(nextData);
+    const changes = {
+      entries: diffEntities(data.entries, payload.entries),
+      outs: diffEntities(data.outs, payload.outs),
+      products: diffEntities(data.products, payload.products),
+      categories: diffNames(data.categories, payload.categories),
+      suppliers: diffNames(data.suppliers, payload.suppliers),
+      units: diffNames(data.units, payload.units),
+    };
 
     try {
-      const response = await fetch('/api/data', {
-        method: 'PUT',
+      const response = await fetch('/api/data/mutate', {
+        method: 'POST',
         headers: headers(),
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ changes }),
       });
 
       const result = await response.json().catch(() => ({}));
@@ -265,7 +348,9 @@ const [out, setOut] = useState({
         );
       }
 
-      setData(payload);
+      setData(normalizeData(result.data || payload));
+      setUndoRestoreAvailable(false);
+      setBackupNotice('');
       setNotice(successMessage);
       return true;
     } catch (error) {
@@ -273,6 +358,112 @@ const [out, setOut] = useState({
       return false;
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function downloadBackup() {
+    setBackupBusy(true);
+    setBackupNotice('');
+    try {
+      const response = await fetch('/api/data/backup', { headers: headers() });
+      if (response.status === 401) {
+        logout();
+        throw new Error('Session khatam ho gaya. Dobara login karein.');
+      }
+      if (!response.ok) throw new Error('Backup download nahi ho saka. Dobara try karein.');
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      const now = new Date();
+      const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+      link.href = url;
+      link.download = `Shiv-Hardware-Backup-${date}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setBackupNotice('Poora backup download ho gaya. Is file ko phone/PC aur Google Drive mein sambhal kar rakhein.');
+    } catch (error) {
+      setBackupNotice(error.message || 'Backup download nahi ho saka.');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function restoreBackup(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setBackupBusy(true);
+    setBackupNotice('');
+    try {
+      const backup = JSON.parse(await file.text());
+      const fields = ['entries', 'outs', 'categories', 'products', 'suppliers', 'units'];
+      if (
+        backup?.format !== 'shiv-hardware-stock-backup' ||
+        !backup.data ||
+        fields.some((field) => !Array.isArray(backup.data[field]))
+      ) {
+        throw new Error('Ye Shiv Hardware ka sahi backup file nahi hai.');
+      }
+
+      const confirmed = window.confirm(
+        `Is backup mein ${backup.data.entries.length} stock-in aur ${backup.data.outs.length} stock-out entries hain. Restore karne se abhi ka app data is backup se replace hoga. Aage badhein?`
+      );
+      if (!confirmed) return;
+
+      const response = await fetch('/api/data/restore', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ backup }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        logout();
+        throw new Error('Session khatam ho gaya. Dobara login karein.');
+      }
+      if (!response.ok || !result.data) {
+        throw new Error(result.error || 'Backup restore nahi ho saka.');
+      }
+
+      setData(normalizeData(result.data));
+      setUndoRestoreAvailable(true);
+      setBackupNotice('Backup restore ho gaya. Restore se pehle wala data app mein safety copy ke roop mein rakha gaya hai.');
+      setNotice('Backup restore successfully ho gaya.');
+    } catch (error) {
+      setBackupNotice(error.message || 'Backup file read nahi ho saki.');
+    } finally {
+      event.target.value = '';
+      setBackupBusy(false);
+    }
+  }
+
+  async function undoLastRestore() {
+    if (!window.confirm('Restore se pehle wala data wapas lana hai?')) return;
+    setBackupBusy(true);
+    setBackupNotice('');
+    try {
+      const response = await fetch('/api/data/restore/undo', {
+        method: 'POST',
+        headers: headers(),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 401) {
+        logout();
+        throw new Error('Session khatam ho gaya. Dobara login karein.');
+      }
+      if (!response.ok || !result.data) {
+        throw new Error(result.error || 'Pichhla data wapas nahi aa saka.');
+      }
+      setData(normalizeData(result.data));
+      setUndoRestoreAvailable(false);
+      setBackupNotice('Restore se pehle wala data wapas aa gaya.');
+      setNotice('Purana data restore ho gaya.');
+    } catch (error) {
+      setBackupNotice(error.message || 'Pichhla data wapas nahi aa saka.');
+    } finally {
+      setBackupBusy(false);
     }
   }
 
@@ -584,6 +775,169 @@ const [out, setOut] = useState({
         price: '',
         note: '',
       }));
+    }
+  }
+
+  function downloadBulkTemplate() {
+    const workbook = XLSX.utils.book_new();
+    const instructions = [
+      ['SHIV HARDWARE — BULK STOCK IN TEMPLATE'],
+      ['Stock In tab mein har product/party ki entry alag row mein bharein.'],
+      ['Product aur Boxes zaroori hain. Baaki columns khaali chhod sakte hain.'],
+      ['Party, Category, Unit aur Product ki nayi values upload ke baad app mein apne aap jud jayengi.'],
+      ['Boxes = kitne box aaye; PCS per Box = har box mein kitne piece; Rate per PCS = ek piece ka kharid rate (₹).'],
+      ['Unit ke udaharan: PCS, Pair, Set, Box, Dozen. Apni zaroorat ka naya unit bhi likh sakte hain.'],
+      ['Note optional hai. Stock-in date upload ke din ki tareekh hogi.'],
+      ['Udaharan: Stock In tab mein Product=Hammer, Category=Tools, Party=ABC Traders, Unit=Box, Boxes=5, PCS per Box=10, Rate per PCS=25.'],
+      ['Upload se pehle Stock In tab ke headings ko na badlein.'],
+    ];
+    const instructionSheet = XLSX.utils.aoa_to_sheet(instructions);
+    instructionSheet['!cols'] = [{ wch: 112 }];
+    XLSX.utils.book_append_sheet(workbook, instructionSheet, 'Instructions');
+
+    const stockSheet = XLSX.utils.aoa_to_sheet([[
+      'Product', 'Category', 'Party', 'Unit', 'Boxes',
+      'PCS per Box', 'Rate per PCS', 'Note',
+    ]]);
+    stockSheet['!cols'] = [
+      { wch: 26 }, { wch: 20 }, { wch: 24 }, { wch: 14 },
+      { wch: 12 }, { wch: 15 }, { wch: 16 }, { wch: 32 },
+    ];
+    stockSheet['!autofilter'] = { ref: 'A1:H1' };
+    XLSX.utils.book_append_sheet(workbook, stockSheet, 'Stock In');
+    XLSX.writeFile(workbook, 'Shiv-Hardware-Bulk-Stock-Template.xlsx');
+  }
+
+  async function importBulkStock(event) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    setNotice('');
+    setBulkImportIssues([]);
+    setBulkImportSummary('');
+
+    try {
+      const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const sheet = workbook.Sheets['Stock In'];
+      if (!sheet) {
+        throw new Error('Excel file mein “Stock In” naam ka tab nahi mila. App se blank template download karke usi mein entries bharein.');
+      }
+
+      const rows = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        defval: '',
+        raw: true,
+        blankrows: true,
+      });
+      if (rows.length < 2) {
+        throw new Error('Excel file mein upload karne ke liye koi data row nahi hai.');
+      }
+
+      const headers = rows[0].map(importHeader);
+      const aliases = {
+        product: ['product', 'productname', 'item', 'itemname'],
+        category: ['category', 'productcategory'],
+        supplier: ['party', 'partyname', 'supplier', 'supplierparty'],
+        unit: ['unit', 'units'],
+        boxes: ['boxes', 'box', 'boxquantity', 'quantity', 'qty'],
+        pcs: ['pcsperbox', 'piecesperbox', 'pcsbox', 'piecesbox'],
+        price: ['rateperpcs', 'rateperpiece', 'priceperpcs', 'rate', 'price'],
+        note: ['note', 'notes', 'remark', 'remarks'],
+      };
+      const column = Object.fromEntries(Object.entries(aliases).map(([key, names]) => [
+        key,
+        headers.findIndex((header) => names.includes(header)),
+      ]));
+      const missing = ['product', 'boxes'].filter((key) => column[key] < 0);
+      if (missing.length) {
+        throw new Error(`Zaroori heading nahi mili: ${missing.join(', ')}. Blank template ke headings bilkul waise hi rakhein.`);
+      }
+
+      const errors = [];
+      const imported = [];
+      rows.slice(1).forEach((row, index) => {
+        if (!row.some((cell) => String(cell ?? '').trim())) return;
+
+        const line = index + 2;
+        const value = (key) => column[key] >= 0 ? row[column[key]] : '';
+        const product = String(value('product') ?? '').trim();
+        const boxes = importNumber(value('boxes'));
+        const pcsText = String(value('pcs') ?? '').trim();
+        const pcs = pcsText ? importNumber(value('pcs')) : 1;
+        const priceText = String(value('price') ?? '').trim();
+        const price = priceText ? importNumber(value('price')) : 0;
+
+        if (!product) errors.push(`Row ${line}: Product ka naam bharein.`);
+        if (!Number.isFinite(boxes) || boxes <= 0) errors.push(`Row ${line}: Boxes mein 0 se badi quantity bharein.`);
+        if (!Number.isFinite(pcs) || pcs <= 0) errors.push(`Row ${line}: PCS per Box mein 0 se badi quantity ya khaali value rakhein.`);
+        if (!Number.isFinite(price) || price < 0) errors.push(`Row ${line}: Rate per PCS mein sahi zero ya usse badi rakam bharein.`);
+
+        if (product && Number.isFinite(boxes) && boxes > 0 && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0) {
+          imported.push({
+            product,
+            category: String(value('category') ?? '').trim(),
+            supplier: String(value('supplier') ?? '').trim(),
+            unit: String(value('unit') ?? '').trim() || 'PCS',
+            boxes,
+            pcs,
+            price,
+            note: String(value('note') ?? '').trim(),
+          });
+        }
+      });
+
+      if (!imported.length && !errors.length) {
+        throw new Error('Stock In tab mein koi bhari hui row nahi mili.');
+      }
+      if (errors.length) {
+        setBulkImportIssues(errors.slice(0, 20));
+        setNotice(`File save nahi hui. ${errors.length} row mein galti mili; pehle unhe theek karke dobara upload karein.`);
+        return;
+      }
+
+      const products = data.products.map(normalizeProduct);
+      const productMap = new Map(products.map((item) => [item.name.toLowerCase(), item]));
+      const normalizedImport = imported.map((item) => {
+        const key = item.product.toLowerCase();
+        const existing = productMap.get(key);
+        if (existing) {
+          if (!existing.category && item.category) existing.category = item.category;
+          if (!existing.price && item.price) existing.price = item.price;
+          return { ...item, product: existing.name };
+        }
+        const product = { id: makeId(), name: item.product, category: item.category, price: item.price };
+        products.push(product);
+        productMap.set(key, product);
+        return item;
+      });
+
+      const timestamp = new Date().toISOString();
+      const entries = normalizedImport.map((item) => ({
+        ...item,
+        id: makeId(),
+        createdAt: timestamp,
+      }));
+      const categories = addUniqueNames(data.categories, normalizedImport.map((item) => item.category).filter(Boolean));
+      const suppliers = addUniqueNames(data.suppliers, normalizedImport.map((item) => item.supplier).filter(Boolean));
+      const units = addUniqueNames(data.units, normalizedImport.map((item) => item.unit).filter(Boolean));
+
+      const success = await save({
+        ...data,
+        entries: [...data.entries, ...entries],
+        products,
+        categories,
+        suppliers,
+        units,
+      }, `${entries.length} stock entries save ho gayi hain.`);
+
+      if (success) {
+        const newProducts = products.length - data.products.length;
+        setBulkImportSummary(`${entries.length} stock entries save hui. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue.`);
+      }
+    } catch (error) {
+      setNotice(error.message || 'Excel file read nahi ho saki.');
+    } finally {
+      event.target.value = '';
     }
   }
 
@@ -1219,11 +1573,13 @@ const filteredHistoryOuts = useMemo(() => {
   const nav = [
     ['dashboard', 'Overview'],
     ['in', 'Stock In'],
+    ['bulk', 'Bulk Upload'],
     ['out', 'Stock Out'],
     ['stock', 'Current Stock'],
     ['history', 'History'],
     ['masters', 'Products'],
     ['reports', 'Reports'],
+    ['backup', 'Backup'],
   ];
 
   // --------------------
@@ -1394,6 +1750,51 @@ const printReport = () => {
             )}
 
             {/* STOCK IN */}
+            {page === 'bulk' && (
+              <section className="panel bulk-import-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Bulk Stock Upload</h2>
+                    <p className="muted">Excel se ek saath kai stock-in entries jodein.</p>
+                  </div>
+                  <button type="button" className="primary" onClick={downloadBulkTemplate}>
+                    Download blank Excel
+                  </button>
+                </div>
+
+                <div className="bulk-upload-card">
+                  <div className="bulk-upload-icon">↑</div>
+                  <div className="bulk-upload-copy">
+                    <strong>Bhari hui Excel file upload karein</strong>
+                    <span>Sirf us template ko upload karein jisme “Stock In” tab ho.</span>
+                  </div>
+                  <label className="primary bulk-file-label">
+                    Choose Excel file
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      onChange={importBulkStock}
+                      disabled={busy}
+                    />
+                  </label>
+                </div>
+
+                <div className="bulk-import-help">
+                  <strong>File mein kya bharein?</strong>
+                  <p><b>Product</b> aur <b>Boxes</b> zaroori hain. Category, Party, Unit, PCS per Box, Rate per PCS aur Note optional hain.</p>
+                  <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
+                </div>
+
+                {bulkImportSummary && <div className="bulk-import-result">{bulkImportSummary}</div>}
+                {bulkImportIssues.length > 0 && (
+                  <div className="bulk-import-errors">
+                    <strong>In rows ko theek karke dobara upload karein:</strong>
+                    <ul>{bulkImportIssues.map((issue, index) => <li key={`${index}-${issue}`}>{issue}</li>)}</ul>
+                  </div>
+                )}
+              </section>
+            )}
+
             {page === 'in' && (
               <section className="panel">
                 <h2>Add Stock In</h2>
@@ -2078,6 +2479,50 @@ const printReport = () => {
             )}
 
             {/* PDF REPORTS */}
+
+            {page === 'backup' && (
+              <section className="panel backup-panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Backup & Restore</h2>
+                    <p className="muted">Poora stock data safe rakhne ya backup se wapas lane ke liye.</p>
+                  </div>
+                </div>
+
+                <div className="backup-grid">
+                  <article className="backup-card">
+                    <span className="backup-step">1</span>
+                    <h3>Download full backup</h3>
+                    <p>Is file mein Stock In, Stock Out, products, parties, categories aur units sab honge.</p>
+                    <button type="button" className="primary" onClick={downloadBackup} disabled={backupBusy}>
+                      {backupBusy ? 'Please wait…' : 'Download Backup'}
+                    </button>
+                  </article>
+
+                  <article className="backup-card">
+                    <span className="backup-step">2</span>
+                    <h3>Restore backup file</h3>
+                    <p>Sirf Shiv Hardware ki JSON backup file chunein. Restore se pehle wala data safety copy mein rakha jayega.</p>
+                    <label className="primary backup-file-label">
+                      {backupBusy ? 'Please wait…' : 'Choose Backup File'}
+                      <input type="file" accept=".json,application/json" onChange={restoreBackup} disabled={backupBusy} />
+                    </label>
+                  </article>
+                </div>
+
+                {undoRestoreAvailable && (
+                  <div className="backup-undo">
+                    <span>Restore se pehle wala data abhi safety copy mein hai.</span>
+                    <button type="button" className="secondary" onClick={undoLastRestore} disabled={backupBusy}>Undo last restore</button>
+                  </div>
+                )}
+
+                {backupNotice && <div className="backup-notice">{backupNotice}</div>}
+                <div className="backup-warning">
+                  Backup file ko phone/PC ke saath Google Drive mein bhi rakhein. Restore karte waqt app ka data replace hoga; restore se pehle app khud purane data ki ek safety copy rakhega.
+                </div>
+              </section>
+            )}
 
             {page === 'reports' && (
               <section className="panel">

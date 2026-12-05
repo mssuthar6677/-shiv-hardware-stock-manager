@@ -10,7 +10,18 @@ const crypto = require("crypto");
 const app = express();
 
 app.use(cors());
-app.use(express.json({ limit: "2mb" }));
+app.use((req, res, next) => {
+  const largeBodyRoutes = new Set([
+    "/api/data/mutate",
+    "/api/data/restore",
+  ]);
+  if (largeBodyRoutes.has(req.path)) {
+    return requireAuth(req, res, () => {
+      express.json({ limit: "50mb" })(req, res, next);
+    });
+  }
+  express.json({ limit: "2mb" })(req, res, next);
+});
 
 // --------------------
 // DATABASE
@@ -158,6 +169,84 @@ async function initDB() {
     VALUES (1)
     ON CONFLICT (id) DO NOTHING
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_data_backups (
+      id BIGSERIAL PRIMARY KEY,
+      data JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+const DATA_FIELDS = [
+  "entries",
+  "outs",
+  "categories",
+  "products",
+  "suppliers",
+  "units",
+];
+const ENTITY_FIELDS = ["entries", "outs", "products"];
+
+function storedData(row) {
+  return Object.fromEntries(DATA_FIELDS.map((field) => [field, row[field] || []]));
+}
+
+function applyEntityDelta(current, delta = {}) {
+  const rows = Array.isArray(current) ? [...current] : [];
+
+  for (const removal of delta.remove || []) {
+    const index = rows.findIndex((item) => {
+      if (removal?.id !== undefined && item?.id !== undefined) {
+        return String(item.id) === String(removal.id);
+      }
+      return Object.prototype.hasOwnProperty.call(removal || {}, "value") &&
+        JSON.stringify(item) === JSON.stringify(removal.value);
+    });
+    if (index >= 0) rows.splice(index, 1);
+  }
+
+  for (const item of delta.upsert || []) {
+    const index = item?.id !== undefined && item?.id !== null
+      ? rows.findIndex((row) => String(row?.id) === String(item.id))
+      : rows.findIndex((row) => JSON.stringify(row) === JSON.stringify(item));
+    if (index >= 0) rows[index] = item;
+    else rows.push(item);
+  }
+
+  return rows;
+}
+
+function applyNameDelta(current, delta = {}) {
+  const names = Array.isArray(current) ? [...current] : [];
+  const removed = new Set((delta.remove || []).map((item) => String(item).toLowerCase()));
+  const result = names.filter((item) => !removed.has(String(item).toLowerCase()));
+  const existing = new Set(result.map((item) => String(item).toLowerCase()));
+
+  for (const item of delta.add || []) {
+    const key = String(item).toLowerCase();
+    if (!existing.has(key)) {
+      result.push(item);
+      existing.add(key);
+    }
+  }
+
+  return result;
+}
+
+function validBackupData(data) {
+  return Boolean(data) && DATA_FIELDS.every((field) => Array.isArray(data[field]));
+}
+
+async function updateStoredData(client, data) {
+  await client.query(
+    `UPDATE app_data
+     SET entries = $1, outs = $2, categories = $3,
+         products = $4, suppliers = $5, units = $6, updated_at = NOW()
+     WHERE id = 1`,
+    DATA_FIELDS.map((field) => JSON.stringify(data[field]))
+  );
 }
 
 // --------------------
@@ -254,6 +343,177 @@ app.get("/api/data", requireAuth, async (req, res) => {
   }
 });
 
+app.post("/api/data/mutate", requireAuth, async (req, res) => {
+  const { changes } = req.body || {};
+  if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
+    return res.status(400).json({ error: "Invalid changes" });
+  }
+
+  for (const field of ENTITY_FIELDS) {
+    const delta = changes[field] || {};
+    if (
+      !Array.isArray(delta.upsert || []) ||
+      !Array.isArray(delta.remove || []) ||
+      (delta.upsert || []).some((item) => !item || typeof item !== "object" || Array.isArray(item)) ||
+      (delta.remove || []).some((item) => !item || typeof item !== "object" || Array.isArray(item))
+    ) {
+      return res.status(400).json({ error: `Invalid ${field} changes` });
+    }
+  }
+
+  for (const field of DATA_FIELDS.filter((item) => !ENTITY_FIELDS.includes(item))) {
+    const delta = changes[field] || {};
+    if (
+      !Array.isArray(delta.add || []) ||
+      !Array.isArray(delta.remove || []) ||
+      [...(delta.add || []), ...(delta.remove || [])].some((item) => typeof item !== "string")
+    ) {
+      return res.status(400).json({ error: `Invalid ${field} changes` });
+    }
+  }
+
+  const hasChanges = DATA_FIELDS.some((field) => {
+    const delta = changes[field] || {};
+    return (delta.upsert || delta.add || []).length > 0 || (delta.remove || []).length > 0;
+  });
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      `SELECT entries, outs, categories, products, suppliers, units
+       FROM app_data WHERE id = 1 FOR UPDATE`
+    );
+    if (!result.rows[0]) throw new Error("App data row is missing");
+
+    const current = storedData(result.rows[0]);
+    const updated = { ...current };
+    for (const field of ENTITY_FIELDS) {
+      updated[field] = applyEntityDelta(current[field], changes[field]);
+    }
+    for (const field of DATA_FIELDS.filter((item) => !ENTITY_FIELDS.includes(item))) {
+      updated[field] = applyNameDelta(current[field], changes[field]);
+    }
+
+    if (hasChanges) {
+      await updateStoredData(client, updated);
+      // A new edit means the one-step undo for an earlier restore is no longer safe.
+      await client.query("DELETE FROM app_data_backups");
+    }
+
+    await client.query("COMMIT");
+    res.json({ status: "saved", data: updated });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Data update failed:", error.message);
+    res.status(500).json({ error: "Could not save data" });
+  } finally {
+    client.release();
+  }
+});
+
+app.get("/api/data/backup", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT entries, outs, categories, products, suppliers, units
+       FROM app_data WHERE id = 1`
+    );
+    if (!result.rows[0]) return res.status(404).json({ error: "App data not found" });
+
+    const exportedAt = new Date().toISOString();
+    const date = exportedAt.slice(0, 10);
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="Shiv-Hardware-Backup-${date}.json"`);
+    res.json({
+      format: "shiv-hardware-stock-backup",
+      version: 1,
+      exportedAt,
+      data: storedData(result.rows[0]),
+    });
+  } catch (error) {
+    console.error("Backup download failed:", error.message);
+    res.status(500).json({ error: "Could not create backup" });
+  }
+});
+
+app.post("/api/data/restore", requireAuth, async (req, res) => {
+  const { backup } = req.body || {};
+  if (
+    backup?.format !== "shiv-hardware-stock-backup" ||
+    backup?.version !== 1 ||
+    !validBackupData(backup?.data)
+  ) {
+    return res.status(400).json({ error: "Invalid backup file" });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      `SELECT entries, outs, categories, products, suppliers, units
+       FROM app_data WHERE id = 1 FOR UPDATE`
+    );
+    if (!result.rows[0]) throw new Error("App data row is missing");
+
+    const previous = storedData(result.rows[0]);
+    await client.query("DELETE FROM app_data_backups");
+    await client.query(
+      "INSERT INTO app_data_backups (data) VALUES ($1)",
+      [JSON.stringify(previous)]
+    );
+    const restored = storedData(backup.data);
+    await updateStoredData(client, restored);
+    await client.query("COMMIT");
+    res.json({ status: "restored", data: restored, undoAvailable: true });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Data restore failed:", error.message);
+    res.status(500).json({ error: "Could not restore backup" });
+  } finally {
+    client.release();
+  }
+});
+
+app.get("/api/data/restore/undo-available", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query("SELECT EXISTS (SELECT 1 FROM app_data_backups) AS available");
+    res.json({ available: Boolean(result.rows[0]?.available) });
+  } catch (error) {
+    console.error("Restore status check failed:", error.message);
+    res.status(500).json({ error: "Could not check restore status" });
+  }
+});
+
+app.post("/api/data/restore/undo", requireAuth, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const currentResult = await client.query(
+      `SELECT entries, outs, categories, products, suppliers, units
+       FROM app_data WHERE id = 1 FOR UPDATE`
+    );
+    const backupResult = await client.query(
+      "SELECT id, data FROM app_data_backups ORDER BY id DESC LIMIT 1 FOR UPDATE"
+    );
+    if (!currentResult.rows[0] || !backupResult.rows[0]) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "No restore safety copy is available" });
+    }
+
+    const previous = storedData(backupResult.rows[0].data);
+    await updateStoredData(client, previous);
+    await client.query("DELETE FROM app_data_backups WHERE id = $1", [backupResult.rows[0].id]);
+    await client.query("COMMIT");
+    res.json({ status: "restored", data: previous, undoAvailable: false });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Restore undo failed:", error.message);
+    res.status(500).json({ error: "Could not undo restore" });
+  } finally {
+    client.release();
+  }
+});
+
 // --------------------
 // SAVE SHARED DATA
 // --------------------
@@ -301,6 +561,8 @@ app.put("/api/data", requireAuth, async (req, res) => {
         JSON.stringify(units),
       ]
     );
+
+    await pool.query("DELETE FROM app_data_backups");
 
     res.json({
       status: "saved",
