@@ -143,7 +143,7 @@ function calculateHistoricalOutPcs(entries, outs) {
     const pcsPerBox = Math.max(1, num(entry.pcs) || 1);
     const key = [entry.product || 'Unknown', entry.supplier || '', entry.category || '', pcsPerBox].join('::');
     const lot = lots.get(key) || { key, product: entry.product || 'Unknown', supplier: entry.supplier || '', category: entry.category || '', pcsPerBox, remainingPcs: 0 };
-    lot.remainingPcs += num(entry.boxes) * pcsPerBox;
+    lot.remainingPcs += num(entry.boxes) * pcsPerBox + num(entry.partialPcs);
     lots.set(key, lot);
   });
 
@@ -248,6 +248,7 @@ export default function App() {
     price: '',
     note: '',
     openBoxAllowed: false,
+    partialPcs: '',
   });
 
   
@@ -717,7 +718,8 @@ const [out, setOut] = useState({
       const boxes = num(entry.boxes);
 
       row.incoming += boxes;
-      row.incomingPcs += boxes * pcsPerBox;
+      row.incomingPcs += boxes * pcsPerBox + num(entry.partialPcs);
+      row.openBoxAllowed = Boolean(productList.find((item) => item.name.toLowerCase() === String(product).toLowerCase())?.openBoxAllowed);
 
       if (entry.price !== undefined) {
         row.price = num(entry.price);
@@ -725,6 +727,16 @@ const [out, setOut] = useState({
     });
 
     const batches = [...map.values()];
+    productList.filter((item) => item.openBoxAllowed).forEach((item) => {
+      if (batches.some((batch) => batch.product.toLowerCase() === item.name.toLowerCase())) return;
+      const pcsPerBox = Math.max(1, num(item.pcsPerBox) || 1);
+      batches.push({
+        key: [item.name, '', item.category || '', pcsPerBox].join('::'),
+        product: item.name, category: item.category || '', supplier: '', unit: 'PCS', pcsPerBox,
+        incoming: 0, outgoing: 0, incomingPcs: 0, outgoingPcs: 0, price: num(item.price),
+        openBoxAllowed: true,
+      });
+    });
 
     // Apply full-box issues and piece-level Open Box issues to stock lots.
     data.outs.forEach((outEntry) => {
@@ -802,7 +814,7 @@ const [out, setOut] = useState({
           availablePcs * batch.price,
       };
     });
-  }, [data.entries, data.outs]);
+  }, [data.entries, data.outs, productList]);
 
   const totalAvailable = stock.reduce(
     (sum, item) => sum + item.available,
@@ -826,17 +838,23 @@ const [out, setOut] = useState({
         ? String(selected.price)
         : previous.price,
       openBoxAllowed: Boolean(selected?.openBoxAllowed),
+      partialPcs: '',
     }));
   }
 
   async function addIn(event) {
     event.preventDefault();
 
-    if (!form.product.trim() || num(form.boxes) <= 0) {
+    const boxes = num(form.boxes);
+    const partialPcs = num(form.partialPcs);
+    const pcsPerBox = Math.max(1, num(form.pcs) || 1);
+    if (!form.product.trim() || boxes < 0 || (boxes === 0 && partialPcs <= 0)) {
       return setNotice(
-        'Product aur valid quantity bharna zaroori hai'
+        'Product aur kam se kam ek full box ya partial PCS bharna zaroori hai'
       );
     }
+    if (!Number.isInteger(boxes) || !Number.isInteger(partialPcs) || partialPcs < 0 || partialPcs >= pcsPerBox) return setNotice(`Partial PCS 0 se ${pcsPerBox - 1} tak bharein; poore ${pcsPerBox} PCS ko Box mein gina jayega.`);
+    if (partialPcs > 0 && !form.openBoxAllowed) return setNotice('Partial box PCS lene ke liye pehle is product ka Open Box option on karein.');
 
     const productName = form.product.trim();
 
@@ -845,8 +863,9 @@ const [out, setOut] = useState({
       ...stockInFields,
       id: makeId(),
       product: productName,
-      boxes: num(form.boxes),
+      boxes,
       pcs: Math.max(1, num(form.pcs)),
+      partialPcs,
       price: num(form.price),
       createdAt: new Date().toISOString(),
     };
@@ -899,6 +918,7 @@ const [out, setOut] = useState({
         ...previous,
         product: '',
         boxes: '',
+        partialPcs: '',
         price: '',
         note: '',
         openBoxAllowed: false,
@@ -910,13 +930,13 @@ const [out, setOut] = useState({
     const workbook = XLSX.utils.book_new();
     const stockSheet = XLSX.utils.aoa_to_sheet([[
       'Product', 'Category', 'Party', 'Unit', 'Boxes',
-      'PCS per Box', 'Rate per PCS', 'Note', 'Open Box',
+      'PCS per Box', 'Rate per PCS', 'Note', 'Open Box', 'Partial PCS',
     ]]);
     stockSheet['!cols'] = [
       { wch: 26 }, { wch: 20 }, { wch: 24 }, { wch: 14 },
-      { wch: 12 }, { wch: 15 }, { wch: 16 }, { wch: 32 }, { wch: 14 },
+      { wch: 12 }, { wch: 15 }, { wch: 16 }, { wch: 32 }, { wch: 14 }, { wch: 14 },
     ];
-    stockSheet['!autofilter'] = { ref: 'A1:I1' };
+    stockSheet['!autofilter'] = { ref: 'A1:J1' };
     XLSX.utils.book_append_sheet(workbook, stockSheet, 'Stock In');
     XLSX.writeFile(workbook, 'Shiv-Hardware-Bulk-Stock-Template.xlsx');
   }
@@ -960,6 +980,7 @@ const [out, setOut] = useState({
         price: ['rateperpcs', 'rateperpiece', 'priceperpcs', 'rate', 'price'],
         note: ['note', 'notes', 'remark', 'remarks'],
         openBox: ['openbox', 'allowopenbox', 'openboxallowed'],
+        partialPcs: ['partialpcs', 'loosepcs', 'openboxpcs'],
       };
       const column = Object.fromEntries(Object.entries(aliases).map(([key, names]) => [
         key,
@@ -978,7 +999,10 @@ const [out, setOut] = useState({
         const line = index + 2;
         const value = (key) => column[key] >= 0 ? row[column[key]] : '';
         const product = String(value('product') ?? '').trim();
-        const boxes = importNumber(value('boxes'));
+        const boxesText = String(value('boxes') ?? '').trim();
+        const boxes = boxesText ? importNumber(value('boxes')) : 0;
+        const partialPcsText = String(value('partialPcs') ?? '').trim();
+        const partialPcs = partialPcsText ? importNumber(value('partialPcs')) : 0;
         const pcsText = String(value('pcs') ?? '').trim();
         const pcs = pcsText ? importNumber(value('pcs')) : 1;
         const priceText = String(value('price') ?? '').trim();
@@ -996,17 +1020,20 @@ const [out, setOut] = useState({
         }
 
         if (!product) errors.push(`Row ${line}: Product ka naam bharein.`);
-        if (!Number.isFinite(boxes) || boxes <= 0) errors.push(`Row ${line}: Boxes mein 0 se badi quantity bharein.`);
+        if (!Number.isInteger(boxes) || boxes < 0 || (boxes === 0 && partialPcs <= 0)) errors.push(`Row ${line}: Boxes 0 ya usse zyada ho; sirf partial receipt ho toh Partial PCS bhi bharein.`);
+        if (!Number.isInteger(partialPcs) || partialPcs < 0) errors.push(`Row ${line}: Partial PCS mein 0 ya positive poori quantity bharein.`);
         if (!Number.isFinite(pcs) || pcs <= 0) errors.push(`Row ${line}: PCS per Box mein 0 se badi quantity ya khaali value rakhein.`);
+        if (Number.isFinite(partialPcs) && Number.isFinite(pcs) && partialPcs >= pcs && partialPcs > 0) errors.push(`Row ${line}: Partial PCS, PCS per Box se kam hona chahiye.`);
         if (!Number.isFinite(price) || price < 0) errors.push(`Row ${line}: Rate per PCS mein sahi zero ya usse badi rakam bharein.`);
 
-        if (product && Number.isFinite(boxes) && boxes > 0 && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0 && validOpenBox) {
+        if (product && Number.isInteger(boxes) && boxes >= 0 && (boxes > 0 || partialPcs > 0) && Number.isInteger(partialPcs) && partialPcs >= 0 && partialPcs < pcs && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0 && validOpenBox) {
           imported.push({
             product,
             category: String(value('category') ?? '').trim(),
             supplier: String(value('supplier') ?? '').trim(),
             unit: String(value('unit') ?? '').trim() || 'PCS',
             boxes,
+            partialPcs,
             pcs,
             price,
             note: String(value('note') ?? '').trim(),
@@ -1039,6 +1066,16 @@ const [out, setOut] = useState({
 
       const products = data.products.map(normalizeProduct);
       const productMap = new Map(products.map((item) => [item.name.toLowerCase(), item]));
+      imported.forEach((item) => {
+        const existing = productMap.get(item.product.toLowerCase());
+        const permission = permissionByProduct.get(item.product.toLowerCase())?.value ?? Boolean(existing?.openBoxAllowed);
+        if (item.partialPcs > 0 && !permission) errors.push(`Row ${item.sourceRow}: Partial PCS ke liye Open Box Yes zaroori hai.`);
+      });
+      if (errors.length) {
+        setBulkImportIssues(errors.slice(0, 20));
+        setNotice(`File save nahi hui. ${errors.length} row mein galti mili; pehle unhe theek karke dobara upload karein.`);
+        return;
+      }
       const normalizedImport = imported.map((item) => {
         const key = item.product.toLowerCase();
         const existing = productMap.get(key);
@@ -1169,6 +1206,7 @@ const [out, setOut] = useState({
       boxes: record.boxes || 1,
       price: record.price ?? '',
       note: record.note || '',
+      partialPcs: record.partialPcs || 0,
     });
   }
 
@@ -1190,7 +1228,7 @@ const [out, setOut] = useState({
 
     if (
       !editingStockIn.product.trim() ||
-      num(editingStockIn.boxes) <= 0
+      (num(editingStockIn.boxes) < 0 || (num(editingStockIn.boxes) === 0 && num(editingStockIn.partialPcs) <= 0))
     ) {
       return setNotice(
         'Product aur valid box quantity bharna zaroori hai'
@@ -1205,6 +1243,7 @@ const [out, setOut] = useState({
       unit: editingStockIn.unit || 'PCS',
       pcs: Math.max(1, num(editingStockIn.pcs)),
       boxes: num(editingStockIn.boxes),
+      partialPcs: num(editingStockIn.partialPcs),
       price: num(editingStockIn.price),
       note: editingStockIn.note || '',
     };
@@ -1633,7 +1672,7 @@ const smartAnalysis = useMemo(() => {
   });
   data.entries.forEach((item) => {
     const month = localDateKey(item.createdAt).slice(0, 7);
-    if (inByMonth.has(month)) inByMonth.set(month, inByMonth.get(month) + num(item.boxes) * Math.max(1, num(item.pcs) || 1));
+    if (inByMonth.has(month)) inByMonth.set(month, inByMonth.get(month) + num(item.boxes) * Math.max(1, num(item.pcs) || 1) + num(item.partialPcs));
   });
 
   const rows = productList.map((product) => {
@@ -1800,6 +1839,7 @@ const exportExcel = () => {
   'Available Stock',
   'Available PCS',
   'Loose PCS',
+  'Open Box',
   ...(showPrice
     ? ['Rate / PCS', 'Total Amount']
     : []),
@@ -1813,6 +1853,7 @@ const exportExcel = () => {
   item.available,
   item.availablePcs,
   item.loosePcs,
+  item.openBoxAllowed ? 'Allowed' : 'Off',
   ...(showPrice
     ? [item.price, item.availableAmount]
     : []),
@@ -1832,6 +1873,7 @@ const exportExcel = () => {
   { wch: 16 },
   { wch: 14 },
   { wch: 16 },
+  { wch: 12 },
   ...(showPrice ? [{ wch: 14 }, { wch: 18 }] : []),
 ];
 
@@ -2001,8 +2043,8 @@ const printReport = () => {
 
                 <div className="bulk-import-help">
                   <strong>File mein kya bharein?</strong>
-                  <p><b>Product</b> aur <b>Boxes</b> zaroori hain. Category, Party, Unit, PCS per Box, Rate per PCS aur Note optional hain.</p>
-                  <p><b>Open Box</b> mein Yes/No likhein. Naye product ke liye khaali ka matlab Off; existing product ke liye khaali chhodne par purani setting bani rahegi.</p>
+                  <p><b>Product</b> aur <b>Boxes</b> zaroori hain. Category, Party, Unit, PCS per Box, Rate per PCS aur Note optional hain. Naye template mein partial receipt ke liye <b>Partial PCS</b> bharein.</p>
+                  <p><b>Open Box</b> mein Yes/No likhein. Partial PCS ke liye Open Box Yes hona chahiye. Naye product ke liye khaali ka matlab Off; existing product ke liye khaali chhodne par purani setting bani rahegi.</p>
                   <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
                 </div>
 
@@ -2108,12 +2150,17 @@ const printReport = () => {
                     Box
                     <input
                       type="number"
-                      min="1"
+                      min="0"
                       value={form.boxes}
                       onChange={(event) => setForm({ ...form, boxes: event.target.value })}
-                      required
                     />
                   </label>
+
+                  {form.openBoxAllowed && <label>
+                    Loose / Partial Box PCS
+                    <input type="number" min="0" max={Math.max(0, num(form.pcs) - 1)} step="1" value={form.partialPcs} onChange={(event) => setForm({ ...form, partialPcs: event.target.value })} placeholder={`0–${Math.max(0, num(form.pcs) - 1)} PCS`} />
+                    <small>Udaharan: {form.pcs || 15} PCS/Box ke carton mein se 8 PCS aaye toh yahan 8 likhein.</small>
+                  </label>}
 
                   <label>
                     Party
@@ -2445,7 +2492,7 @@ const printReport = () => {
                           <td>{item.supplier || '—'}</td>
                           <td>{item.pcs} {item.unit || 'PCS'}</td>
                           <td>{item.boxes}</td>
-                          <td>{num(item.pcs) * num(item.boxes)} {item.unit || 'PCS'}</td>
+                          <td>{num(item.pcs) * num(item.boxes) + num(item.partialPcs)} {item.unit || 'PCS'}{num(item.partialPcs) > 0 ? ` (${num(item.boxes)} box + ${num(item.partialPcs)} partial)` : ''}</td>
                           <td>{money(item.price)}</td>
                           <td>
                             <button
@@ -3220,7 +3267,7 @@ const printReport = () => {
                   Box Quantity
                   <input
                     type="number"
-                    min="1"
+                    min="0"
                     value={editingStockIn.boxes}
                     onChange={(event) =>
                       setEditingStockIn({
@@ -3228,8 +3275,12 @@ const printReport = () => {
                         boxes: event.target.value,
                       })
                     }
-                    required
                   />
+                </label>
+
+                <label>
+                  Loose / Partial PCS
+                  <input type="number" min="0" step="1" value={editingStockIn.partialPcs || 0} onChange={(event) => setEditingStockIn({ ...editingStockIn, partialPcs: event.target.value })} />
                 </label>
 
                 <label>
@@ -3490,6 +3541,7 @@ const printReport = () => {
               <th>Available Boxes</th>
               <th>Loose PCS</th>
               <th>Available PCS</th>
+              <th>Open Box</th>
               {showPrice && <th>PCS Rate</th>}
               {showPrice && <th>Available Amount</th>}
             </tr>
@@ -3511,6 +3563,7 @@ const printReport = () => {
                 <td>{item.available}</td>
                 <td>{item.loosePcs}</td>
                 <td><b>{item.availablePcs}</b></td>
+                <td>{item.openBoxAllowed ? 'Allowed' : 'Off'}</td>
                 {showPrice && (
                   <td>{money(item.price)}</td>
                 )}
