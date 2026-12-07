@@ -111,6 +111,9 @@ function normalizeProduct(product) {
       name: product,
       category: '',
       price: 0,
+      supplier: '',
+      unit: '',
+      pcsPerBox: 0,
       openBoxAllowed: false,
     };
   }
@@ -120,6 +123,9 @@ function normalizeProduct(product) {
     name: product?.name || '',
     category: product?.category || '',
     price: num(product?.price),
+    supplier: product?.supplier || '',
+    unit: product?.unit || '',
+    pcsPerBox: Math.max(0, num(product?.pcsPerBox)),
     openBoxAllowed: Boolean(product?.openBoxAllowed),
   };
 }
@@ -195,6 +201,7 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [bulkImportIssues, setBulkImportIssues] = useState([]);
   const [bulkImportSummary, setBulkImportSummary] = useState('');
+  const [bulkImportZeroQty, setBulkImportZeroQty] = useState([]);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState('');
   const [undoRestoreAvailable, setUndoRestoreAvailable] = useState(false);
@@ -556,14 +563,24 @@ const [out, setOut] = useState({
       if (!entry.product) return;
 
       const key = String(entry.product).toLowerCase();
-
-      if (!map.has(key)) {
+      const saved = map.get(key);
+      if (!saved) {
         map.set(key, {
           id: entry.product,
           name: entry.product,
           category: entry.category || '',
           price: num(entry.price),
+          supplier: entry.supplier || '',
+          unit: entry.unit || 'PCS',
+          pcsPerBox: Math.max(1, num(entry.pcs) || 1),
+          openBoxAllowed: false,
         });
+      } else {
+        if (!saved.category && entry.category) saved.category = entry.category;
+        if (!saved.price && num(entry.price)) saved.price = num(entry.price);
+        if (!saved.supplier && entry.supplier) saved.supplier = entry.supplier;
+        if (!saved.unit && entry.unit) saved.unit = entry.unit;
+        if (!saved.pcsPerBox) saved.pcsPerBox = Math.max(1, num(entry.pcs) || 1);
       }
     });
 
@@ -833,11 +850,12 @@ const [out, setOut] = useState({
     setForm((previous) => ({
       ...previous,
       product: name,
-      category: selected?.category || previous.category,
-      price: selected?.price
-        ? String(selected.price)
-        : previous.price,
-      openBoxAllowed: Boolean(selected?.openBoxAllowed),
+      category: selected ? (selected.category || '') : (previous.product === name ? previous.category : ''),
+      supplier: selected ? (selected.supplier || '') : (previous.product === name ? previous.supplier : ''),
+      unit: selected ? (selected.unit || 'PCS') : (previous.product === name ? previous.unit : 'PCS'),
+      pcs: selected ? String(Math.max(1, num(selected.pcsPerBox) || 1)) : (previous.product === name ? previous.pcs : '1'),
+      price: selected ? String(num(selected.price)) : (previous.product === name ? previous.price : ''),
+      openBoxAllowed: selected ? Boolean(selected.openBoxAllowed) : (previous.product === name && previous.openBoxAllowed),
       partialPcs: '',
     }));
   }
@@ -893,6 +911,9 @@ const [out, setOut] = useState({
         ...products[existingProductIndex],
         category: category || products[existingProductIndex].category,
         price: num(form.price) || products[existingProductIndex].price,
+        supplier: supplier || products[existingProductIndex].supplier || '',
+        unit: form.unit || products[existingProductIndex].unit || 'PCS',
+        pcsPerBox: Math.max(1, num(form.pcs) || 1),
         openBoxAllowed: Boolean(openBoxAllowed),
       };
     } else {
@@ -901,6 +922,9 @@ const [out, setOut] = useState({
         name: productName,
         category,
         price: num(form.price),
+        supplier,
+        unit: form.unit || 'PCS',
+        pcsPerBox: Math.max(1, num(form.pcs) || 1),
         openBoxAllowed: Boolean(openBoxAllowed),
       });
     }
@@ -948,6 +972,7 @@ const [out, setOut] = useState({
     setNotice('');
     setBulkImportIssues([]);
     setBulkImportSummary('');
+    setBulkImportZeroQty([]);
 
     try {
       if (file.size > MAX_BULK_FILE_BYTES) {
@@ -1020,22 +1045,25 @@ const [out, setOut] = useState({
         }
 
         if (!product) errors.push(`Row ${line}: Product ka naam bharein.`);
-        if (!Number.isInteger(boxes) || boxes < 0 || (boxes === 0 && partialPcs <= 0)) errors.push(`Row ${line}: Boxes 0 ya usse zyada ho; sirf partial receipt ho toh Partial PCS bhi bharein.`);
+        if (!Number.isInteger(boxes) || boxes < 0) errors.push(`Row ${line}: Boxes mein 0 ya usse zyada poori quantity bharein.`);
         if (!Number.isInteger(partialPcs) || partialPcs < 0) errors.push(`Row ${line}: Partial PCS mein 0 ya positive poori quantity bharein.`);
         if (!Number.isFinite(pcs) || pcs <= 0) errors.push(`Row ${line}: PCS per Box mein 0 se badi quantity ya khaali value rakhein.`);
         if (Number.isFinite(partialPcs) && Number.isFinite(pcs) && partialPcs >= pcs && partialPcs > 0) errors.push(`Row ${line}: Partial PCS, PCS per Box se kam hona chahiye.`);
         if (!Number.isFinite(price) || price < 0) errors.push(`Row ${line}: Rate per PCS mein sahi zero ya usse badi rakam bharein.`);
 
-        if (product && Number.isInteger(boxes) && boxes >= 0 && (boxes > 0 || partialPcs > 0) && Number.isInteger(partialPcs) && partialPcs >= 0 && partialPcs < pcs && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0 && validOpenBox) {
+        if (product && Number.isInteger(boxes) && boxes >= 0 && Number.isInteger(partialPcs) && partialPcs >= 0 && partialPcs < pcs && Number.isFinite(pcs) && pcs > 0 && Number.isFinite(price) && price >= 0 && validOpenBox) {
           imported.push({
             product,
             category: String(value('category') ?? '').trim(),
             supplier: String(value('supplier') ?? '').trim(),
             unit: String(value('unit') ?? '').trim() || 'PCS',
+            unitProvided: Boolean(String(value('unit') ?? '').trim()),
             boxes,
             partialPcs,
             pcs,
             price,
+            priceProvided: Boolean(priceText),
+            pcsProvided: Boolean(pcsText),
             note: String(value('note') ?? '').trim(),
             openBoxAllowed,
             sourceRow: line,
@@ -1081,22 +1109,44 @@ const [out, setOut] = useState({
         const existing = productMap.get(key);
         const explicitPermission = permissionByProduct.get(key)?.value;
         if (existing) {
-          if (!existing.category && item.category) existing.category = item.category;
-          if (!existing.price && item.price) existing.price = item.price;
+          if (item.category) existing.category = item.category;
+          if (item.supplier) existing.supplier = item.supplier;
+          if (item.unitProvided) existing.unit = item.unit;
+          if (item.pcsProvided) existing.pcsPerBox = item.pcs;
+          if (item.priceProvided) existing.price = item.price;
           if (explicitPermission !== undefined) existing.openBoxAllowed = explicitPermission;
           return { ...item, product: existing.name };
         }
-        const product = { id: makeId(), name: item.product, category: item.category, price: item.price, openBoxAllowed: explicitPermission ?? false };
+        const product = {
+          id: makeId(),
+          name: item.product,
+          category: item.category,
+          price: item.price,
+          supplier: item.supplier,
+          unit: item.unit || 'PCS',
+          pcsPerBox: item.pcsProvided ? item.pcs : 1,
+          openBoxAllowed: explicitPermission ?? false,
+        };
         products.push(product);
         productMap.set(key, product);
-        return item;
+        return { ...item, product: product.name };
       });
 
       const timestamp = new Date().toISOString();
-      const entries = normalizedImport.map((item) => {
-        const { openBoxAllowed: _openBoxAllowed, sourceRow: _sourceRow, ...entry } = item;
+      const stockRows = normalizedImport.filter((item) => item.boxes > 0 || item.partialPcs > 0);
+      const entries = stockRows.map((item) => {
+        const { openBoxAllowed: _openBoxAllowed, sourceRow: _sourceRow, priceProvided: _priceProvided, pcsProvided: _pcsProvided, unitProvided: _unitProvided, ...entry } = item;
         return { ...entry, id: makeId(), createdAt: timestamp };
       });
+      const uploadedQtyByProduct = new Map();
+      normalizedImport.forEach((item) => {
+        const key = item.product.toLowerCase();
+        uploadedQtyByProduct.set(key, (uploadedQtyByProduct.get(key) || 0) + item.boxes * item.pcs + item.partialPcs);
+      });
+      const zeroQtyProducts = normalizedImport
+        .filter((item) => uploadedQtyByProduct.get(item.product.toLowerCase()) === 0)
+        .filter((item, index, list) => list.findIndex((candidate) => candidate.product.toLowerCase() === item.product.toLowerCase()) === index)
+        .map((item) => ({ product: item.product, quantity: 0 }));
       const categories = addUniqueNames(data.categories, normalizedImport.map((item) => item.category).filter(Boolean));
       const suppliers = addUniqueNames(data.suppliers, normalizedImport.map((item) => item.supplier).filter(Boolean));
       const units = addUniqueNames(data.units, normalizedImport.map((item) => item.unit).filter(Boolean));
@@ -1108,12 +1158,13 @@ const [out, setOut] = useState({
         categories,
         suppliers,
         units,
-      }, `${entries.length} stock entries save ho gayi hain.`);
+      }, `${entries.length} stock entries aur product details save ho gayi hain.`);
 
       if (success) {
         const newProducts = products.length - data.products.length;
         const newlyEnabled = [...permissionByProduct.values()].filter((item) => item.value).length;
-        setBulkImportSummary(`${entries.length} stock entries save hui. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue. Excel se ${newlyEnabled} product ke liye Open Box enabled hua.`);
+        setBulkImportSummary(`${entries.length} stock entries save hui. ${zeroQtyProducts.length} zero-quantity product ki details sirf Product Master mein save hui; unki Stock In history nahi bani. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue. Excel se ${newlyEnabled} product ke liye Open Box enabled hua.`);
+        setBulkImportZeroQty(zeroQtyProducts);
       }
     } catch (error) {
       setNotice(error.message || 'Excel file read nahi ho saki.');
@@ -1143,6 +1194,32 @@ const [out, setOut] = useState({
     }
     return candidates.reduce((sum, item) => sum + item.available, 0);
   }, [out.product, out.mode, out.stockKey, outStockCandidates]);
+
+  function selectProductForStockOut(name) {
+    const productLots = stock.filter((item) => item.product === name && item.availablePcs > 0);
+    const suppliers = [...new Set(productLots.map((item) => item.supplier).filter(Boolean))];
+    setOut((previous) => ({
+      ...previous,
+      product: name,
+      supplier: suppliers.length === 1 ? suppliers[0] : '',
+      mode: 'boxes',
+      stockKey: '',
+      boxes: '',
+    }));
+  }
+
+  const selectedOutStock = outStockCandidates.find((item) => item.key === out.stockKey)
+    || (outStockCandidates.length === 1 ? outStockCandidates[0] : null);
+  const outProductDetails = {
+    category: selectedOutStock?.category || outProduct?.category || '',
+    supplier: selectedOutStock?.supplier || out.supplier || (outStockCandidates.length > 1 ? 'Multiple parties' : outProduct?.supplier || ''),
+    unit: selectedOutStock?.unit || outProduct?.unit || 'PCS',
+    pcsPerBox: selectedOutStock?.pcsPerBox || outProduct?.pcsPerBox || 0,
+    price: selectedOutStock?.price ?? outProduct?.price ?? 0,
+  };
+  const outAvailableParties = [...new Set(
+    stock.filter((item) => item.product === out.product && item.availablePcs > 0).map((item) => item.supplier).filter(Boolean)
+  )].sort();
 
   async function addOut(event) {
     event.preventDefault();
@@ -2043,12 +2120,18 @@ const printReport = () => {
 
                 <div className="bulk-import-help">
                   <strong>File mein kya bharein?</strong>
-                  <p><b>Product</b> aur <b>Boxes</b> zaroori hain. Category, Party, Unit, PCS per Box, Rate per PCS aur Note optional hain. Naye template mein partial receipt ke liye <b>Partial PCS</b> bharein.</p>
+                  <p><b>Product</b> zaroori hai. Boxes aur Partial PCS dono blank/0 hon toh product ki details Product Master mein save hongi, quantity = 0 ka alert aayega, aur Stock/History entry nahi banegi. Partial receipt ke liye <b>Partial PCS</b> bharein.</p>
                   <p><b>Open Box</b> mein Yes/No likhein. Partial PCS ke liye Open Box Yes hona chahiye. Naye product ke liye khaali ka matlab Off; existing product ke liye khaali chhodne par purani setting bani rahegi.</p>
-                  <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
+                  <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Product select karne par saved category, party, unit, PCS/Box aur rate Stock In/Out mein bharenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
                 </div>
 
                 {bulkImportSummary && <div className="bulk-import-result">{bulkImportSummary}</div>}
+                {bulkImportZeroQty.length > 0 && (
+                  <div className="bulk-import-zero-qty" role="status">
+                    <strong>Is Excel upload mein quantity = 0 — details Product Master mein save hue; Stock aur History mein entry nahi bani:</strong>
+                    <ul>{bulkImportZeroQty.map((item) => <li key={item.product}>{item.product} — Uploaded quantity = {item.quantity}</li>)}</ul>
+                  </div>
+                )}
                 {bulkImportIssues.length > 0 && (
                   <div className="bulk-import-errors">
                     <strong>In rows ko theek karke dobara upload karein:</strong>
@@ -2199,16 +2282,7 @@ const printReport = () => {
                       list="stock-out-product-options"
                       placeholder="Type product name..."
                       value={out.product}
-                      onChange={(event) =>
-                        setOut({
-                          ...out,
-                          product: event.target.value,
-                          supplier: '',
-                          mode: 'boxes',
-                          stockKey: '',
-                          boxes: '',
-                        })
-                      }
+                          onChange={(event) => selectProductForStockOut(event.target.value)}
                       required
                     />
                     <datalist id="stock-out-product-options">
@@ -2221,6 +2295,26 @@ const printReport = () => {
                       ))}
                     </datalist>
                   </label>
+
+                  {out.product && (
+                    <div className="product-auto-details" aria-live="polite">
+                      <span><small>Category</small><b>{outProductDetails.category || '—'}</b></span>
+                      <span><small>Party</small><b>{outProductDetails.supplier || '—'}</b></span>
+                      <span><small>PCS / Box</small><b>{outProductDetails.pcsPerBox || '—'}</b></span>
+                      <span><small>Rate / PCS</small><b>{money(outProductDetails.price)}</b></span>
+                      {out.product && <span><small>Available</small><b>{availableForOut} {out.mode === 'open-box' ? 'PCS' : 'Box'}</b></span>}
+                    </div>
+                  )}
+
+                  {outAvailableParties.length > 1 && (
+                    <label>
+                      Party / Supplier
+                      <select value={out.supplier} onChange={(event) => setOut({ ...out, supplier: event.target.value, stockKey: '', boxes: '' })}>
+                        <option value="">All parties</option>
+                        {outAvailableParties.map((party) => <option key={party} value={party}>{party}</option>)}
+                      </select>
+                    </label>
+                  )}
 
                   {openBoxAllowed && (
                     <label>
@@ -2692,6 +2786,9 @@ const printReport = () => {
           <tr>
             <th>Product</th>
             <th>Category</th>
+            <th>Party</th>
+            <th>Unit</th>
+            <th>PCS / Box</th>
             <th>Default Price</th>
             <th>Open Box permission</th>
             <th></th>
@@ -2703,6 +2800,9 @@ const printReport = () => {
             <tr key={item.id}>
               <td>{item.name}</td>
               <td>{item.category || '—'}</td>
+              <td>{item.supplier || '—'}</td>
+              <td>{item.unit || 'PCS'}</td>
+              <td>{item.pcsPerBox || '—'}</td>
               <td>{money(item.price)}</td>
               <td>
                 <label className="price-toggle">
