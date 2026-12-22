@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.netlify.shivhardware_stock.twa",
+        "sha256_cert_fingerprints": ["EE:0A:22:18:5A:77:73:1B:3D:86:DC:16:82:7B:EA:7C:77:A9:5D:DE:F9:03:B7:FB:E5:5A:3A:E6:FC:41:67:CD"]
+      }
+    }]
