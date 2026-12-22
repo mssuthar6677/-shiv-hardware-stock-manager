@@ -217,6 +217,12 @@ export default function App() {
   const [historySearch, setHistorySearch] = useState('');
   const [historyFromDate, setHistoryFromDate] = useState('');
   const [historyToDate, setHistoryToDate] = useState('');
+  const [historyTab, setHistoryTab] = useState('in');
+  const [historyQuickRange, setHistoryQuickRange] = useState('all');
+  const [historyLimit, setHistoryLimit] = useState(20);
+  const [expandedHistoryId, setExpandedHistoryId] = useState(null);
+  const [stockCompactView, setStockCompactView] = useState(true);
+  const [expandedStockKey, setExpandedStockKey] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [supplierFilter, setSupplierFilter] = useState('all');
 
@@ -1724,6 +1730,95 @@ const filteredHistoryOuts = useMemo(() => {
   historyToDate,
 ]);
 
+const applyHistoryQuickRange = (range) => {
+  setHistoryQuickRange(range);
+  setHistoryLimit(20);
+  setExpandedHistoryId(null);
+  const now = new Date();
+  if (range === 'all') {
+    setHistoryFromDate('');
+    setHistoryToDate('');
+  } else if (range === 'today') {
+    const key = localDateKey(now);
+    setHistoryFromDate(key);
+    setHistoryToDate(key);
+  } else if (range === '7d') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 6);
+    setHistoryFromDate(localDateKey(start));
+    setHistoryToDate(localDateKey(now));
+  } else if (range === 'month') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    setHistoryFromDate(localDateKey(start));
+    setHistoryToDate(localDateKey(now));
+  }
+};
+
+const historySummaryIn = useMemo(() => {
+  return filteredHistoryEntries.reduce(
+    (acc, item) => {
+      const boxes = num(item.boxes);
+      const units = num(item.pcs) * boxes + num(item.partialPcs);
+      acc.count += 1;
+      acc.totalBoxes += boxes;
+      acc.totalUnits += units;
+      acc.totalValue += units * num(item.price);
+      return acc;
+    },
+    { count: 0, totalBoxes: 0, totalUnits: 0, totalValue: 0 }
+  );
+}, [filteredHistoryEntries]);
+
+const historySummaryOut = useMemo(() => {
+  return filteredHistoryOuts.reduce(
+    (acc, item) => {
+      acc.count += 1;
+      if (item.mode === 'open-box') {
+        acc.totalOpenPcs += num(item.quantityPcs ?? item.boxes);
+      } else {
+        acc.totalBoxes += num(item.boxes);
+      }
+      return acc;
+    },
+    { count: 0, totalBoxes: 0, totalOpenPcs: 0 }
+  );
+}, [filteredHistoryOuts]);
+
+const quickStockIn = (item) => {
+  setForm({
+    product: item.product || '',
+    category: item.category || '',
+    supplier: item.supplier || '',
+    unit: item.unit || 'PCS',
+    boxes: '',
+    pcs: String(item.pcsPerBox || 1),
+    price: item.price ? String(item.price) : '',
+    note: '',
+    openBoxAllowed: Boolean(item.openBoxAllowed),
+    partialPcs: '',
+  });
+  setPage('operations');
+  setOperationTab('in');
+  setNotice('');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
+const quickStockOut = (item) => {
+  setOut({
+    product: item.product || '',
+    supplier: item.supplier || '',
+    staffName: '',
+    boxes: '',
+    note: '',
+    mode: 'boxes',
+    stockKey: item.key || '',
+  });
+  setPage('operations');
+  setOperationTab('out');
+  setNotice('');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
+
 const smartAnalysis = useMemo(() => {
   const outPcsById = calculateHistoricalOutPcs(data.entries, data.outs);
   const closedMonths = Array.from({ length: Number(lookbackMonths) }, (_, index) => shiftMonthKey(reportMonth, index - Number(lookbackMonths)));
@@ -2486,182 +2581,361 @@ const printReport = () => {
 
             {/* HISTORY */}
 
-            {page === 'inventory' && inventoryTab === 'history' && (
-  <section className="panel">
+            {page === 'inventory' && inventoryTab === 'history' && (() => {
+              const isIn = historyTab === 'in';
+              const activeRows = isIn ? filteredHistoryEntries : filteredHistoryOuts;
+              const visibleRows = activeRows.slice(0, historyLimit);
+              const remainingCount = Math.max(0, activeRows.length - visibleRows.length);
 
-    <div className="history-header">
-      <div>
-        <h2>Stock History</h2>
-        <p className="muted">
-          Search your Stock In and Stock Out records
-        </p>
-      </div>
+              return (
+                <section className="panel v-history-panel">
+                  <div className="history-header">
+                    <div>
+                      <h2>Stock History</h2>
+                      <p className="muted">
+                        Compact ledger view — search, filter ya card tap karke details dekhein.
+                      </p>
+                    </div>
 
-      <div className="history-search">
-        <span>🔍</span>
+                    <div className="history-search">
+                      <span>🔍</span>
+                      <input
+                        type="text"
+                        placeholder="Search product, staff, party, note..."
+                        value={historySearch}
+                        onChange={(event) => {
+                          setHistorySearch(event.target.value);
+                          setHistoryLimit(20);
+                        }}
+                      />
+                      {historySearch && (
+                        <button
+                          type="button"
+                          className="history-search-clear"
+                          onClick={() => {
+                            setHistorySearch('');
+                            setHistoryLimit(20);
+                          }}
+                          title="Clear search"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
 
-        <input
-          type="text"
-          placeholder="Search product, staff, party, note..."
-          value={historySearch}
-          onChange={(event) =>
-            setHistorySearch(event.target.value)
-          }
-        />
+                  {/* Quick Date Chips */}
+                  <div className="v-chip-row" role="group" aria-label="Quick date filter">
+                    {[
+                      ['today', 'Today'],
+                      ['7d', '7 Days'],
+                      ['month', 'This Month'],
+                      ['all', 'All Records'],
+                    ].map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`v-chip ${historyQuickRange === key ? 'active' : ''}`}
+                        onClick={() => applyHistoryQuickRange(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
 
-        {historySearch && (
-          <button
-            type="button"
-            className="history-search-clear"
-            onClick={() => setHistorySearch('')}
-            title="Clear search"
-          >
-            ×
-          </button>
-        )}
-      </div>
-    </div>
+                  <div className="history-date-filter">
+                    <label>
+                      From Date
+                      <input
+                        type="date"
+                        value={historyFromDate}
+                        onChange={(event) => {
+                          setHistoryFromDate(event.target.value);
+                          setHistoryQuickRange('custom');
+                          setHistoryLimit(20);
+                        }}
+                      />
+                    </label>
 
-        <div className="history-date-filter">
-      <label>
-        From Date
-        <input
-          type="date"
-          value={historyFromDate}
-          onChange={(event) =>
-            setHistoryFromDate(event.target.value)
-          }
-        />
-      </label>
+                    <label>
+                      To Date
+                      <input
+                        type="date"
+                        value={historyToDate}
+                        onChange={(event) => {
+                          setHistoryToDate(event.target.value);
+                          setHistoryQuickRange('custom');
+                          setHistoryLimit(20);
+                        }}
+                      />
+                    </label>
 
-      <label>
-        To Date
-        <input
-          type="date"
-          value={historyToDate}
-          onChange={(event) =>
-            setHistoryToDate(event.target.value)
-          }
-        />
-      </label>
+                    {(historyFromDate || historyToDate) && (
+                      <button
+                        type="button"
+                        className="history-clear-date"
+                        onClick={() => applyHistoryQuickRange('all')}
+                      >
+                        Clear Date
+                      </button>
+                    )}
+                  </div>
 
-      {(historyFromDate || historyToDate) && (
-        <button
-          type="button"
-          className="history-clear-date"
-          onClick={() => {
-            setHistoryFromDate('');
-            setHistoryToDate('');
-          }}
-        >
-          Clear Date
-        </button>
-      )}
-    </div>
+                  {/* Stock In / Stock Out Switch Tabs */}
+                  <div className="v-switch-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isIn}
+                      className={`v-switch-tab ${isIn ? 'active' : ''}`}
+                      onClick={() => {
+                        setHistoryTab('in');
+                        setHistoryLimit(20);
+                        setExpandedHistoryId(null);
+                      }}
+                    >
+                      ↓ Stock In <span className="v-count-badge">{filteredHistoryEntries.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={!isIn}
+                      className={`v-switch-tab ${!isIn ? 'active' : ''}`}
+                      onClick={() => {
+                        setHistoryTab('out');
+                        setHistoryLimit(20);
+                        setExpandedHistoryId(null);
+                      }}
+                    >
+                      ↑ Stock Out <span className="v-count-badge">{filteredHistoryOuts.length}</span>
+                    </button>
+                  </div>
 
-    <h2>History — Stock In</h2>
+                  {/* Summary Strip */}
+                  {isIn ? (
+                    <div className="v-summary-strip">
+                      <div><span>Entries</span><strong>{historySummaryIn.count}</strong></div>
+                      <div><span>Total Boxes</span><strong>{historySummaryIn.totalBoxes}</strong></div>
+                      <div><span>Total Units</span><strong>{historySummaryIn.totalUnits}</strong></div>
+                      <div><span>Total Value</span><strong>{money(historySummaryIn.totalValue)}</strong></div>
+                    </div>
+                  ) : (
+                    <div className="v-summary-strip">
+                      <div><span>Entries</span><strong>{historySummaryOut.count}</strong></div>
+                      <div><span>Full Boxes Out</span><strong>{historySummaryOut.totalBoxes}</strong></div>
+                      <div><span>Open Box PCS</span><strong>{historySummaryOut.totalOpenPcs}</strong></div>
+                    </div>
+                  )}
 
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Product</th>
-                        <th>Category</th>
-                        <th>Supplier</th>
-                        <th>Unit / Box</th>
-                        <th>Box</th>
-                        <th>Total Unit</th>
-                        <th>Price</th>
-                        <th></th>
-                      </tr>
-                    </thead>
+                  {activeRows.length === 0 ? (
+                    <p className="empty-state">Is filter ke liye koi history record nahi mila.</p>
+                  ) : isIn ? (
+                    <>
+                      {/* Desktop Compact Table (Stock In) */}
+                      <div className="table-scroll desktop-only-table">
+                        <table className="v-compact-table">
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Product</th>
+                              <th>Party / Category</th>
+                              <th>Quantity</th>
+                              <th>Rate</th>
+                              <th>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {visibleRows.map((item) => {
+                              const totalUnits = num(item.pcs) * num(item.boxes) + num(item.partialPcs);
+                              return (
+                                <tr key={item.id}>
+                                  <td className="v-nowrap">{formatDate(item.createdAt)}</td>
+                                  <td>
+                                    <div className="v-cell-main">{item.product}</div>
+                                    <div className="v-cell-sub">{item.pcs} {item.unit || 'PCS'} / box</div>
+                                  </td>
+                                  <td>
+                                    <div className="v-cell-main">{item.supplier || '—'}</div>
+                                    <div className="v-cell-sub">{item.category || 'Uncategorized'}</div>
+                                  </td>
+                                  <td className="v-num">
+                                    <strong>{item.boxes} Box</strong>
+                                    {num(item.partialPcs) > 0 && <div className="v-cell-sub">+{item.partialPcs} partial</div>}
+                                    <div className="v-cell-sub">{totalUnits} {item.unit || 'PCS'}</div>
+                                  </td>
+                                  <td className="v-num">{money(item.price)}</td>
+                                  <td className="v-actions-cell">
+                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>
+                                    <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑</button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
 
-                    <tbody>
-                      {filteredHistoryEntries.map((item) => (
-                        <tr key={item.id}>
-                          <td>{formatDate(item.createdAt)}</td>
-                          <td>{item.product}</td>
-                          <td>{item.category || '—'}</td>
-                          <td>{item.supplier || '—'}</td>
-                          <td>{item.pcs} {item.unit || 'PCS'}</td>
-                          <td>{item.boxes}</td>
-                          <td>{num(item.pcs) * num(item.boxes) + num(item.partialPcs)} {item.unit || 'PCS'}{num(item.partialPcs) > 0 ? ` (${num(item.boxes)} box + ${num(item.partialPcs)} partial)` : ''}</td>
-                          <td>{money(item.price)}</td>
-                          <td>
-                            <button
-  type="button"
-  className="history-edit-btn"
-  onClick={() => startEditStockIn(item)}
->
-  ✏️ Edit
-</button>
+                      {/* Mobile Expandable Cards (Stock In) */}
+                      <div className="mobile-only-cards v-card-list">
+                        {visibleRows.map((item) => {
+                          const totalUnits = num(item.pcs) * num(item.boxes) + num(item.partialPcs);
+                          const isOpen = expandedHistoryId === `in-${item.id}`;
+                          return (
+                            <div key={item.id} className={`v-hist-card ${isOpen ? 'open' : ''}`}>
+                              <button
+                                type="button"
+                                className="v-hist-card-head"
+                                onClick={() => setExpandedHistoryId(isOpen ? null : `in-${item.id}`)}
+                              >
+                                <div className="v-hist-card-left">
+                                  <span className="v-hist-title">{item.product}</span>
+                                  <span className="v-hist-meta">
+                                    {formatDate(item.createdAt)} · {item.supplier || 'No party'}
+                                  </span>
+                                </div>
+                                <div className="v-hist-card-right">
+                                  <span className="v-qty-pill in">+{item.boxes} Box</span>
+                                  <span className="v-hist-price">{money(item.price)}</span>
+                                </div>
+                              </button>
+                              {isOpen && (
+                                <div className="v-hist-card-body">
+                                  <div className="v-expand-grid">
+                                    <div><span>Category</span><strong>{item.category || '—'}</strong></div>
+                                    <div><span>Packing</span><strong>{item.pcs} {item.unit || 'PCS'}/box</strong></div>
+                                    <div><span>Total Units</span><strong>{totalUnits} {item.unit || 'PCS'}</strong></div>
+                                    {num(item.partialPcs) > 0 && (
+                                      <div><span>Partial PCS</span><strong>{item.partialPcs}</strong></div>
+                                    )}
+                                    {item.note && (
+                                      <div className="v-span-full"><span>Note</span><strong>{item.note}</strong></div>
+                                    )}
+                                  </div>
+                                  <div className="v-card-actions">
+                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>
+                                    <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑 Delete</button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {/* Desktop Compact Table (Stock Out) */}
+                      <div className="table-scroll desktop-only-table">
+                        <table className="v-compact-table">
+                          <thead>
+                            <tr>
+                              <th>Date</th>
+                              <th>Product</th>
+                              <th>Party / Staff</th>
+                              <th>Quantity</th>
+                              <th>Note</th>
+                              <th>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {visibleRows.map((item) => {
+                              const isOpenBox = item.mode === 'open-box';
+                              return (
+                                <tr key={item.id}>
+                                  <td className="v-nowrap">{formatDate(item.createdAt)}</td>
+                                  <td>
+                                    <div className="v-cell-main">{item.product}</div>
+                                    <div className="v-cell-sub">{isOpenBox ? 'Open Box' : 'Full Box'}</div>
+                                  </td>
+                                  <td>
+                                    <div className="v-cell-main">{item.supplier || '—'}</div>
+                                    <div className="v-cell-sub">Staff: {item.staffName || '—'}</div>
+                                  </td>
+                                  <td className="v-num">
+                                    <span className={`v-qty-pill ${isOpenBox ? 'open' : 'out'}`}>
+                                      {isOpenBox ? `${num(item.quantityPcs ?? item.boxes)} PCS` : `${item.boxes} Box`}
+                                    </span>
+                                  </td>
+                                  <td className="v-note-cell">{item.note || '—'}</td>
+                                  <td className="v-actions-cell">
+                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>
+                                    <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑</button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
 
-<button
-  type="button"
-  className="history-delete-btn"
-  onClick={() => deleteEntry(item)}
->
-  🗑 Delete
-</button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      {/* Mobile Expandable Cards (Stock Out) */}
+                      <div className="mobile-only-cards v-card-list">
+                        {visibleRows.map((item) => {
+                          const isOpenBox = item.mode === 'open-box';
+                          const isOpen = expandedHistoryId === `out-${item.id}`;
+                          return (
+                            <div key={item.id} className={`v-hist-card ${isOpen ? 'open' : ''}`}>
+                              <button
+                                type="button"
+                                className="v-hist-card-head"
+                                onClick={() => setExpandedHistoryId(isOpen ? null : `out-${item.id}`)}
+                              >
+                                <div className="v-hist-card-left">
+                                  <span className="v-hist-title">{item.product}</span>
+                                  <span className="v-hist-meta">
+                                    {formatDate(item.createdAt)} · {item.staffName || item.supplier || 'Staff —'}
+                                  </span>
+                                </div>
+                                <div className="v-hist-card-right">
+                                  <span className={`v-qty-pill ${isOpenBox ? 'open' : 'out'}`}>
+                                    {isOpenBox ? `-${num(item.quantityPcs ?? item.boxes)} PCS` : `-${item.boxes} Box`}
+                                  </span>
+                                  <span className="v-hist-price">{isOpenBox ? 'Open Box' : 'Full Box'}</span>
+                                </div>
+                              </button>
+                              {isOpen && (
+                                <div className="v-hist-card-body">
+                                  <div className="v-expand-grid">
+                                    <div><span>Type</span><strong>{isOpenBox ? 'Open Box' : 'Full Box'}</strong></div>
+                                    <div><span>Party</span><strong>{item.supplier || '—'}</strong></div>
+                                    <div><span>Staff</span><strong>{item.staffName || '—'}</strong></div>
+                                    {item.note && (
+                                      <div className="v-span-full"><span>Note</span><strong>{item.note}</strong></div>
+                                    )}
+                                  </div>
+                                  <div className="v-card-actions">
+                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>
+                                    <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑 Delete</button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
 
-                <h2 className="subhead">History — Stock Out</h2>
-
-                <div className="table-scroll">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Type</th>
-                        <th>Product</th>
-                        <th>Party</th>
-                        <th>Staff</th>
-                        <th>Quantity</th>
-                        <th>Note</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-
-                    <tbody>
-                      {filteredHistoryOuts.map((item) => (
-                        <tr key={item.id}>
-                          <td>{formatDate(item.createdAt)}</td>
-                          <td>{item.mode === 'open-box' ? 'Open Box' : 'Full Box'}</td>
-                          <td>{item.product}</td>
-                          <td>{item.supplier || '—'}</td>
-                          <td>{item.staffName || '—'}</td>
-                          <td>{item.mode === 'open-box' ? `${num(item.quantityPcs ?? item.boxes)} PCS (Open Box)` : `${item.boxes} Box`}</td>
-                          <td>{item.note || '—'}</td>
-                          <td>
-                            <button
-  type="button"
-  className="history-edit-btn"
-  onClick={() => startEditStockOut(item)}
->
-  ✏️ Edit
-</button>
-
-<button
-  type="button"
-  className="history-delete-btn"
-  onClick={() => deleteOut(item)}
->
-  🗑 Delete
-</button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            )}
+                  {/* Load More Footer */}
+                  {activeRows.length > 0 && (
+                    <div className="v-load-more-bar">
+                      <span className="muted">
+                        Showing {visibleRows.length} of {activeRows.length} records
+                      </span>
+                      {remainingCount > 0 && (
+                        <button
+                          type="button"
+                          className="v-load-more-btn"
+                          onClick={() => setHistoryLimit((prev) => prev + 20)}
+                        >
+                          Load More ({Math.min(20, remainingCount)} more)
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
 
             {/* PRODUCT MASTER */}
 
@@ -3626,54 +3900,183 @@ const printReport = () => {
     }
 
     return (
-      <div className="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>Product</th>
-              <th>Category</th>
-              {showParty && <th>Supplier / Party</th>}
-              <th>PCS / Box</th>
-              <th>In Boxes</th>
-              <th>In PCS</th>
-              <th>Out Boxes</th>
-              <th>Out PCS</th>
-              <th>Available Boxes</th>
-              <th>Loose PCS</th>
-              <th>Available PCS</th>
-              <th>Open Box</th>
-              {showPrice && <th>PCS Rate</th>}
-              {showPrice && <th>Available Amount</th>}
-            </tr>
-          </thead>
+      <div className="v-stock-wrap">
+        <div className="v-stock-toolbar">
+          <span className="muted">{rows.length} items</span>
+          <div className="v-view-toggle" role="group" aria-label="Stock table view">
+            <button
+              type="button"
+              className={stockCompactView ? 'active' : ''}
+              onClick={() => setStockCompactView(true)}
+            >
+              Compact View
+            </button>
+            <button
+              type="button"
+              className={!stockCompactView ? 'active' : ''}
+              onClick={() => setStockCompactView(false)}
+            >
+              Full (14 cols)
+            </button>
+          </div>
+        </div>
 
-          <tbody>
-            {rows.map((item) => (
-              <tr key={item.key}>
-                <td>{item.product}</td>
-                <td>{item.category || '—'}</td>
-                {showParty && (
-                  <td>{item.supplier || '—'}</td>
-                )}
-                <td>{item.pcsPerBox}</td>
-                <td>{item.incoming}</td>
-                <td>{item.incomingPcs}</td>
-                <td>{item.outgoing}</td>
-                <td>{item.outgoingPcs}</td>
-                <td>{item.available}</td>
-                <td>{item.loosePcs}</td>
-                <td><b>{item.availablePcs}</b></td>
-                <td>{item.openBoxAllowed ? 'Allowed' : 'Off'}</td>
-                {showPrice && (
-                  <td>{money(item.price)}</td>
-                )}
-                {showPrice && (
-                  <td>{money(item.availableAmount)}</td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {stockCompactView ? (
+          <>
+            {/* Desktop Compact Table */}
+            <div className="table-scroll desktop-only-table">
+              <table className="v-compact-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>{showParty ? 'Category / Party' : 'Category'}</th>
+                    <th>Available Stock</th>
+                    <th>In / Out</th>
+                    {showPrice && <th>Rate & Value</th>}
+                    <th>Quick Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((item) => {
+                    const isLow = item.available <= 2;
+                    return (
+                      <tr key={item.key}>
+                        <td>
+                          <div className="v-cell-main">{item.product}</div>
+                          <div className="v-cell-sub">
+                            {item.pcsPerBox} {item.unit || 'PCS'}/box
+                            {item.openBoxAllowed ? ' · Open Box ON' : ''}
+                          </div>
+                        </td>
+                        <td>
+                          <div className="v-cell-main">{item.category || '—'}</div>
+                          {showParty && <div className="v-cell-sub">{item.supplier || '—'}</div>}
+                        </td>
+                        <td className="v-num">
+                          <span className={`v-stock-badge ${isLow ? 'low' : 'ok'}`}>
+                            {item.available} Box{item.loosePcs > 0 ? ` + ${item.loosePcs} PCS` : ''}
+                          </span>
+                          <div className="v-cell-sub">{item.availablePcs} total {item.unit || 'PCS'}</div>
+                        </td>
+                        <td className="v-num">
+                          <div className="v-cell-sub">In: {item.incoming}B ({item.incomingPcs})</div>
+                          <div className="v-cell-sub">Out: {item.outgoing}B ({item.outgoingPcs})</div>
+                        </td>
+                        {showPrice && (
+                          <td className="v-num">
+                            <strong>{money(item.availableAmount)}</strong>
+                            <div className="v-cell-sub">{money(item.price)} / {item.unit || 'PCS'}</div>
+                          </td>
+                        )}
+                        <td className="v-actions-cell">
+                          <button type="button" className="v-quick-btn in" onClick={() => quickStockIn(item)}>+ In</button>
+                          <button type="button" className="v-quick-btn out" onClick={() => quickStockOut(item)}>− Out</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Expandable Cards */}
+            <div className="mobile-only-cards v-card-list">
+              {rows.map((item) => {
+                const isLow = item.available <= 2;
+                const isOpen = expandedStockKey === item.key;
+                return (
+                  <div key={item.key} className={`v-hist-card ${isOpen ? 'open' : ''}`}>
+                    <button
+                      type="button"
+                      className="v-hist-card-head"
+                      onClick={() => setExpandedStockKey(isOpen ? null : item.key)}
+                    >
+                      <div className="v-hist-card-left">
+                        <span className="v-hist-title">{item.product}</span>
+                        <span className="v-hist-meta">
+                          {item.category || '—'}{showParty && item.supplier ? ` · ${item.supplier}` : ''}
+                        </span>
+                      </div>
+                      <div className="v-hist-card-right">
+                        <span className={`v-stock-badge ${isLow ? 'low' : 'ok'}`}>
+                          {item.available} Box{item.loosePcs > 0 ? ` + ${item.loosePcs}` : ''}
+                        </span>
+                        {showPrice && <span className="v-hist-price">{money(item.availableAmount)}</span>}
+                      </div>
+                    </button>
+                    {isOpen && (
+                      <div className="v-hist-card-body">
+                        <div className="v-expand-grid">
+                          <div><span>PCS / Box</span><strong>{item.pcsPerBox}</strong></div>
+                          <div><span>Available PCS</span><strong>{item.availablePcs}</strong></div>
+                          <div><span>In (Box / PCS)</span><strong>{item.incoming} / {item.incomingPcs}</strong></div>
+                          <div><span>Out (Box / PCS)</span><strong>{item.outgoing} / {item.outgoingPcs}</strong></div>
+                          <div><span>Loose PCS</span><strong>{item.loosePcs}</strong></div>
+                          <div><span>Open Box</span><strong>{item.openBoxAllowed ? 'Allowed' : 'Off'}</strong></div>
+                          {showPrice && <div><span>PCS Rate</span><strong>{money(item.price)}</strong></div>}
+                        </div>
+                        <div className="v-card-actions">
+                          <button type="button" className="v-quick-btn in" onClick={() => quickStockIn(item)}>+ Stock In</button>
+                          <button type="button" className="v-quick-btn out" onClick={() => quickStockOut(item)}>− Stock Out</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Category</th>
+                  {showParty && <th>Supplier / Party</th>}
+                  <th>PCS / Box</th>
+                  <th>In Boxes</th>
+                  <th>In PCS</th>
+                  <th>Out Boxes</th>
+                  <th>Out PCS</th>
+                  <th>Available Boxes</th>
+                  <th>Loose PCS</th>
+                  <th>Available PCS</th>
+                  <th>Open Box</th>
+                  {showPrice && <th>PCS Rate</th>}
+                  {showPrice && <th>Available Amount</th>}
+                </tr>
+              </thead>
+
+              <tbody>
+                {rows.map((item) => (
+                  <tr key={item.key}>
+                    <td>{item.product}</td>
+                    <td>{item.category || '—'}</td>
+                    {showParty && (
+                      <td>{item.supplier || '—'}</td>
+                    )}
+                    <td>{item.pcsPerBox}</td>
+                    <td>{item.incoming}</td>
+                    <td>{item.incomingPcs}</td>
+                    <td>{item.outgoing}</td>
+                    <td>{item.outgoingPcs}</td>
+                    <td>{item.available}</td>
+                    <td>{item.loosePcs}</td>
+                    <td><b>{item.availablePcs}</b></td>
+                    <td>{item.openBoxAllowed ? 'Allowed' : 'Off'}</td>
+                    {showPrice && (
+                      <td>{money(item.price)}</td>
+                    )}
+                    {showPrice && (
+                      <td>{money(item.availableAmount)}</td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     );
   }
