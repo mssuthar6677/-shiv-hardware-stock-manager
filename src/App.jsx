@@ -221,8 +221,7 @@ export default function App() {
   const [historyQuickRange, setHistoryQuickRange] = useState('all');
   const [historyLimit, setHistoryLimit] = useState(20);
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
-  const [stockCompactView, setStockCompactView] = useState(true);
-  const [expandedStockKey, setExpandedStockKey] = useState(null);
+
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [supplierFilter, setSupplierFilter] = useState('all');
 
@@ -2173,6 +2172,8 @@ const printReport = () => {
                   </div>
 
                   <StockTable
+                    onQuickIn={quickStockIn}
+                    onQuickOut={quickStockOut}
                     rows={stock.filter(
                       (item) =>
                         item.available > 0 &&
@@ -2572,6 +2573,8 @@ const printReport = () => {
                 </div>
 
                 <StockTable
+                    onQuickIn={quickStockIn}
+                    onQuickOut={quickStockOut}
   rows={filteredStock}
   showParty={true}
   showPrice={true}
@@ -3435,6 +3438,8 @@ const printReport = () => {
 
                <div className="table-scroll">
   <StockTable
+                    onQuickIn={quickStockIn}
+                    onQuickOut={quickStockOut}
     rows={pdfRows}
     showPrice={showPrice}
   />
@@ -3890,7 +3895,10 @@ const printReport = () => {
 // --------------------
 
 
-  function StockTable({ rows, showParty = true, showPrice = true }) {
+  function StockTable({ rows, showParty = true, showPrice = true, onQuickIn, onQuickOut }) {
+    const [stockCompactView, setStockCompactView] = useState(true);
+    const [expandedStockKey, setExpandedStockKey] = useState(null);
+
     if (!rows.length) {
       return (
         <p className="empty-state">
@@ -3969,8 +3977,8 @@ const printReport = () => {
                           </td>
                         )}
                         <td className="v-actions-cell">
-                          <button type="button" className="v-quick-btn in" onClick={() => quickStockIn(item)}>+ In</button>
-                          <button type="button" className="v-quick-btn out" onClick={() => quickStockOut(item)}>− Out</button>
+                          <button type="button" className="v-quick-btn in" onClick={() => onQuickIn && onQuickIn(item)}>+ In</button>
+                          <button type="button" className="v-quick-btn out" onClick={() => onQuickOut && onQuickOut(item)}>− Out</button>
                         </td>
                       </tr>
                     );
@@ -4016,8 +4024,8 @@ const printReport = () => {
                           {showPrice && <div><span>PCS Rate</span><strong>{money(item.price)}</strong></div>}
                         </div>
                         <div className="v-card-actions">
-                          <button type="button" className="v-quick-btn in" onClick={() => quickStockIn(item)}>+ Stock In</button>
-                          <button type="button" className="v-quick-btn out" onClick={() => quickStockOut(item)}>− Stock Out</button>
+                          <button type="button" className="v-quick-btn in" onClick={() => onQuickIn && onQuickIn(item)}>+ Stock In</button>
+                          <button type="button" className="v-quick-btn out" onClick={() => onQuickOut && onQuickOut(item)}>− Stock Out</button>
                         </div>
                       </div>
                     )}
