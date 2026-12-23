@@ -221,6 +221,16 @@ export default function App() {
   const [historyQuickRange, setHistoryQuickRange] = useState('all');
   const [historyLimit, setHistoryLimit] = useState(20);
   const [expandedHistoryId, setExpandedHistoryId] = useState(null);
+  const [masterSearch, setMasterSearch] = useState('');
+  const [masterCategory, setMasterCategory] = useState('all');
+  const [summaryFilter, setSummaryFilter] = useState('all');
+  const [expandedSummaryId, setExpandedSummaryId] = useState(null);
+  const [pendingBulkImport, setPendingBulkImport] = useState(null);
+  const [reportFromDate, setReportFromDate] = useState('');
+  const [reportToDate, setReportToDate] = useState('');
+  const [lastBackupAt, setLastBackupAt] = useState(() => {
+    try { return localStorage.getItem('shiv_last_backup') || ''; } catch { return ''; }
+  });
 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [supplierFilter, setSupplierFilter] = useState('all');
@@ -385,7 +395,22 @@ const [out, setOut] = useState({
         throw new Error(result.error || 'Login details galat hain');
       }
 
+      // Help Chrome / Android Password Manager reliably offer Save & Autofill
+      try {
+        if (window.PasswordCredential && navigator.credentials?.store) {
+          const cred = new window.PasswordCredential({
+            id: username.trim(),
+            password,
+            name: username.trim(),
+          });
+          await navigator.credentials.store(cred);
+        }
+      } catch {
+        // Ignore if browser does not support or blocks Credential Management API
+      }
+
       sessionStorage.setItem('shiv_token', result.token);
+      await new Promise((resolve) => window.setTimeout(resolve, 150));
       setToken(result.token);
       setPassword('');
     } catch (error) {
@@ -464,6 +489,11 @@ const [out, setOut] = useState({
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      try {
+        const ts = new Date().toISOString();
+        localStorage.setItem('shiv_last_backup', ts);
+        setLastBackupAt(ts);
+      } catch {}
       setBackupNotice('Poora backup download ho gaya. Is file ko phone/PC aur Google Drive mein sambhal kar rakhein.');
     } catch (error) {
       setBackupNotice(error.message || 'Backup download nahi ho saka.');
@@ -1156,25 +1186,46 @@ const [out, setOut] = useState({
       const suppliers = addUniqueNames(data.suppliers, normalizedImport.map((item) => item.supplier).filter(Boolean));
       const units = addUniqueNames(data.units, normalizedImport.map((item) => item.unit).filter(Boolean));
 
-      const success = await save({
-        ...data,
-        entries: [...data.entries, ...entries],
+      const newProductsCount = products.length - data.products.length;
+      const newlyEnabledCount = [...permissionByProduct.values()].filter((item) => item.value).length;
+      setPendingBulkImport({
+        entries,
         products,
         categories,
         suppliers,
         units,
-      }, `${entries.length} stock entries aur product details save ho gayi hain.`);
-
-      if (success) {
-        const newProducts = products.length - data.products.length;
-        const newlyEnabled = [...permissionByProduct.values()].filter((item) => item.value).length;
-        setBulkImportSummary(`${entries.length} stock entries save hui. ${zeroQtyProducts.length} zero-quantity product ki details sirf Product Master mein save hui; unki Stock In history nahi bani. ${newProducts} naye product, ${categories.length - data.categories.length} category, ${suppliers.length - data.suppliers.length} party aur ${units.length - data.units.length} unit add hue. Excel se ${newlyEnabled} product ke liye Open Box enabled hua.`);
-        setBulkImportZeroQty(zeroQtyProducts);
-      }
+        zeroQtyProducts,
+        newProductsCount,
+        newCategoriesCount: categories.length - data.categories.length,
+        newSuppliersCount: suppliers.length - data.suppliers.length,
+        newUnitsCount: units.length - data.units.length,
+        newlyEnabledCount,
+      });
+      setBulkImportSummary('');
+      setNotice(`Preview ready: ${entries.length} stock entries confirm karke save karein.`);
     } catch (error) {
       setNotice(error.message || 'Excel file read nahi ho saki.');
     } finally {
       event.target.value = '';
+    }
+  }
+
+  async function confirmBulkImport() {
+    if (!pendingBulkImport) return;
+    const p = pendingBulkImport;
+    const success = await save({
+      ...data,
+      entries: [...data.entries, ...p.entries],
+      products: p.products,
+      categories: p.categories,
+      suppliers: p.suppliers,
+      units: p.units,
+    }, `${p.entries.length} stock entries aur product details save ho gayi hain.`);
+
+    if (success) {
+      setBulkImportSummary(`${p.entries.length} stock entries save hui. ${p.zeroQtyProducts.length} zero-quantity product ki details sirf Product Master mein save hui; unki Stock In history nahi bani. ${p.newProductsCount} naye product, ${p.newCategoriesCount} category, ${p.newSuppliersCount} party aur ${p.newUnitsCount} unit add hue. Excel se ${p.newlyEnabledCount} product ke liye Open Box enabled hua.`);
+      setBulkImportZeroQty(p.zeroQtyProducts);
+      setPendingBulkImport(null);
     }
   }
 
@@ -1940,28 +1991,36 @@ const smartAnalysis = useMemo(() => {
   if (!token) {
     return (
       <main className="login-wrap">
-        <form className="login-card" onSubmit={login}>
+        <form className="login-card" method="post" action="#" autoComplete="on" onSubmit={login}>
           <div className="login-logo"><img src="/shiv-hardware-logo.jpeg" alt="Shiv Hardware" /></div>
 
           <p className="login-eyebrow">INVENTORY MANAGEMENT</p>
           <h1>Welcome back</h1>
           <p className="login-subtitle">Sign in to manage your stock</p>
 
-          <label>
+          <label htmlFor="login-username">
             Username
             <input
+              id="login-username"
+              name="username"
+              type="text"
               value={username}
               onChange={(event) =>
                 setUsername(event.target.value)
               }
               required
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
             />
           </label>
 
-          <label>
+          <label htmlFor="login-password">
             Password
             <input
+              id="login-password"
+              name="password"
               type="password"
               value={password}
               onChange={(event) =>
@@ -1972,7 +2031,7 @@ const smartAnalysis = useMemo(() => {
             />
           </label>
 
-          <button disabled={busy}>
+          <button type="submit" disabled={busy}>
             {busy ? 'Logging in…' : 'Login'}
           </button>
 
@@ -2221,6 +2280,51 @@ const printReport = () => {
                   <p>Naye Product, Party, Category aur Unit upload ke saath master list mein jud jayenge. Product select karne par saved category, party, unit, PCS/Box aur rate Stock In/Out mein bharenge. Ek bhi row mein galti hogi toh file save nahi hogi; pehle galti theek karke phir upload karein.</p>
                 </div>
 
+                {pendingBulkImport && (
+                  <div className="v-bulk-preview">
+                    <div className="panel-heading">
+                      <h3>Upload Preview — Confirm Before Save</h3>
+                      <span className="muted">{pendingBulkImport.entries.length} stock rows</span>
+                    </div>
+                    <div className="v-summary-strip" style={{ marginTop: 10 }}>
+                      <div><span>Stock Entries</span><strong>{pendingBulkImport.entries.length}</strong></div>
+                      <div><span>Zero-Qty Items</span><strong>{pendingBulkImport.zeroQtyProducts.length}</strong></div>
+                      <div><span>New Products</span><strong>{pendingBulkImport.newProductsCount}</strong></div>
+                      <div><span>New Parties</span><strong>{pendingBulkImport.newSuppliersCount}</strong></div>
+                    </div>
+                    {pendingBulkImport.entries.length > 0 && (
+                      <div className="table-scroll">
+                        <table className="v-compact-table">
+                          <thead>
+                            <tr><th>Product</th><th>Party</th><th>Box</th><th>PCS/Box</th><th>Rate</th></tr>
+                          </thead>
+                          <tbody>
+                            {pendingBulkImport.entries.slice(0, 5).map((row, idx) => (
+                              <tr key={`${row.id}-${idx}`}>
+                                <td>{row.product}</td>
+                                <td>{row.supplier || '—'}</td>
+                                <td className="v-num">{row.boxes}</td>
+                                <td className="v-num">{row.pcs}</td>
+                                <td className="v-num">{money(row.price)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {pendingBulkImport.entries.length > 5 && (
+                          <p className="muted">...and {pendingBulkImport.entries.length - 5} more rows</p>
+                        )}
+                      </div>
+                    )}
+                    <div className="v-summary-actions" style={{ marginTop: 10 }}>
+                      <button type="button" className="primary" onClick={confirmBulkImport} disabled={busy}>
+                        {busy ? 'Saving…' : 'Confirm & Save'}
+                      </button>
+                      <button type="button" className="history-delete-btn" onClick={() => setPendingBulkImport(null)} disabled={busy}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {bulkImportSummary && <div className="bulk-import-result">{bulkImportSummary}</div>}
                 {bulkImportZeroQty.length > 0 && (
                   <div className="bulk-import-zero-qty" role="status">
@@ -2238,7 +2342,7 @@ const printReport = () => {
             )}
 
             {page === 'operations' && operationTab === 'in' && (
-              <section className="panel">
+              <section className="panel ops-compact-panel">
                 <h2>Add Stock In</h2>
                 <form className="form-grid" onSubmit={addIn}>
                   <label>
@@ -2367,7 +2471,7 @@ const printReport = () => {
             {/* STOCK OUT */}
 
             {page === 'operations' && operationTab === 'out' && (
-              <section className="panel">
+              <section className="panel ops-compact-panel">
                 <h2>Stock Out</h2>
 
                 <form className="form-grid" onSubmit={addOut}>
@@ -3056,7 +3160,37 @@ const printReport = () => {
     </button>
   </div>
 
-  {showProductList && (
+  {showProductList && (() => {
+    const q = masterSearch.trim().toLowerCase();
+    const filteredProducts = productList.filter((item) => {
+      if (masterCategory !== 'all' && (item.category || '') !== masterCategory) return false;
+      if (!q) return true;
+      return [item.name, item.category, item.supplier, item.unit]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+    return (
+    <>
+    <div className="filters v-master-filters">
+      <input
+        type="text"
+        placeholder="Search product, party, unit…"
+        value={masterSearch}
+        onChange={(event) => setMasterSearch(event.target.value)}
+      />
+      <select
+        value={masterCategory}
+        onChange={(event) => setMasterCategory(event.target.value)}
+      >
+        <option value="all">All Categories</option>
+        {data.categories.map((cat) => (
+          <option key={cat} value={cat}>{cat}</option>
+        ))}
+      </select>
+      <span className="muted">{filteredProducts.length} / {productList.length} products</span>
+    </div>
     <div className="table-scroll">
       <table>
         <thead>
@@ -3073,7 +3207,7 @@ const printReport = () => {
         </thead>
 
         <tbody>
-          {productList.map((item) => (
+          {filteredProducts.map((item) => (
             <tr key={item.id}>
               <td>{item.name}</td>
               <td>{item.category || '—'}</td>
@@ -3101,7 +3235,9 @@ const printReport = () => {
         </tbody>
       </table>
     </div>
-  )}
+    </>
+    );
+  })()}
 </section>
 
                 <section className="panel">
@@ -3216,6 +3352,9 @@ const printReport = () => {
                     <button type="button" className="primary" onClick={downloadBackup} disabled={backupBusy}>
                       {backupBusy ? 'Please wait…' : 'Download Backup'}
                     </button>
+                    <p className="muted v-backup-badge">
+                      {lastBackupAt ? `Last backup: ${formatDate(lastBackupAt)}` : 'Is device se abhi tak backup download nahi hua.'}
+                    </p>
                   </article>
 
                   <article className="backup-card">
@@ -3311,23 +3450,139 @@ const printReport = () => {
                 </section>
 
                 <section className="panel">
-                  <div className="panel-heading">
-                    <div><h2>Product-wise order plan</h2><p className="muted">Har product ke liye on-hand, minimum aur suggested order quantity.</p></div>
-                    <span className="muted">{smartAnalysis.noRecentUsage} products with no recent usage</span>
-                  </div>
-                  <div className="table-scroll">
-                    <table>
-                      <thead><tr><th>Product</th><th>Category</th><th>Stock Out this month</th><th>Avg. usage / month</th><th>History used</th><th>Available PCS</th><th>Minimum PCS</th><th>Target stock</th><th>Suggested order</th><th>Status</th></tr></thead>
-                      <tbody>
-                        {smartAnalysis.rows.map((item) => (
-                          <tr key={item.id}>
-                            <td>{item.name}</td><td>{item.category || '—'}</td><td>{item.monthUsePcs.toLocaleString('en-IN')} PCS</td><td>{Math.ceil(item.averageMonthlyUse).toLocaleString('en-IN')} PCS</td><td>{item.effectiveMonths ? `${item.effectiveMonths}/${smartAnalysis.historyMonths} mo` : 'No recent use'}</td><td>{item.availablePcs.toLocaleString('en-IN')} PCS</td><td>{item.minimumStockPcs.toLocaleString('en-IN')} PCS</td><td>{item.targetStockPcs.toLocaleString('en-IN')} PCS · {smartAnalysis.targetMonths} mo</td><td><b>{item.recommendedOrderPcs.toLocaleString('en-IN')} PCS</b></td><td><span className={`analysis-status ${item.status === 'Healthy' ? 'healthy' : item.status === 'No recent usage' ? 'no-usage' : 'needs-order'}`}>{item.status}</span></td>
-                          </tr>
-                        ))}
-                        {!smartAnalysis.rows.length && <tr><td colSpan="10" className="empty">Product data available nahi hai.</td></tr>}
-                      </tbody>
-                    </table>
-                  </div>
+                  {(() => {
+                    const orderItems = smartAnalysis.rows.filter((item) => num(item.recommendedOrderPcs) > 0);
+                    const visibleSummaryRows = smartAnalysis.rows.filter((item) => {
+                      if (summaryFilter === 'needs-order') return num(item.recommendedOrderPcs) > 0;
+                      if (summaryFilter === 'healthy') return item.status === 'Healthy';
+                      return true;
+                    });
+                    const buildOrderText = () => {
+                      const bySupplier = new Map();
+                      for (const item of orderItems) {
+                        const prod = productList.find((p) => p.name === item.name);
+                        const sup = prod?.supplier || 'General';
+                        if (!bySupplier.has(sup)) bySupplier.set(sup, []);
+                        bySupplier.get(sup).push(item);
+                      }
+                      const lines = [`*Shiv Hardware — Order List* (${formatDate(new Date().toISOString())})`];
+                      for (const [sup, items] of bySupplier.entries()) {
+                        lines.push('', `*${sup}*`);
+                        items.forEach((item, idx) => {
+                          lines.push(`${idx + 1}. ${item.name} — *${Math.ceil(num(item.recommendedOrderPcs))} PCS* (Avail: ${num(item.availablePcs)})`);
+                        });
+                      }
+                      return lines.join('\n');
+                    };
+                    const sendWhatsAppOrder = () => {
+                      if (!orderItems.length) return;
+                      window.open(`https://wa.me/?text=${encodeURIComponent(buildOrderText())}`, '_blank', 'noopener,noreferrer');
+                    };
+                    const copyOrderList = async () => {
+                      if (!orderItems.length) return;
+                      try {
+                        await navigator.clipboard.writeText(buildOrderText());
+                        setNotice(`Order list (${orderItems.length} items) copy ho gayi hai!`);
+                      } catch {
+                        setNotice('Copy nahi ho saka — WhatsApp button use karein.');
+                      }
+                    };
+                    return (
+                      <>
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Product-wise order plan</h2>
+                            <p className="muted">Har product ke liye on-hand, minimum aur suggested order quantity.</p>
+                          </div>
+                          <span className="muted">{smartAnalysis.noRecentUsage} products with no recent usage</span>
+                        </div>
+
+                        <div className="v-summary-toolbar">
+                          <div className="v-chip-row" style={{ margin: 0 }}>
+                            {[
+                              ['all', `All (${smartAnalysis.rows.length})`],
+                              ['needs-order', `Needs Order (${orderItems.length})`],
+                              ['healthy', 'Healthy'],
+                            ].map(([key, label]) => (
+                              <button
+                                key={key}
+                                type="button"
+                                className={`v-chip ${summaryFilter === key ? 'active' : ''}`}
+                                onClick={() => setSummaryFilter(key)}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          {orderItems.length > 0 && (
+                            <div className="v-summary-actions">
+                              <button type="button" className="v-quick-btn in" onClick={copyOrderList}>
+                                Copy List
+                              </button>
+                              <button type="button" className="v-wa-btn" onClick={sendWhatsAppOrder}>
+                                WhatsApp Order ({orderItems.length})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Desktop Table */}
+                        <div className="table-scroll desktop-only-table">
+                          <table>
+                            <thead><tr><th>Product</th><th>Category</th><th>Stock Out this month</th><th>Avg. usage / month</th><th>History used</th><th>Available PCS</th><th>Minimum PCS</th><th>Target stock</th><th>Suggested order</th><th>Status</th></tr></thead>
+                            <tbody>
+                              {visibleSummaryRows.map((item) => (
+                                <tr key={item.id}>
+                                  <td>{item.name}</td><td>{item.category || '—'}</td><td>{item.monthUsePcs.toLocaleString('en-IN')} PCS</td><td>{Math.ceil(item.averageMonthlyUse).toLocaleString('en-IN')} PCS</td><td>{item.effectiveMonths ? `${item.effectiveMonths}/${smartAnalysis.historyMonths} mo` : 'No recent use'}</td><td>{item.availablePcs.toLocaleString('en-IN')} PCS</td><td>{item.minimumStockPcs.toLocaleString('en-IN')} PCS</td><td>{item.targetStockPcs.toLocaleString('en-IN')} PCS · {smartAnalysis.targetMonths} mo</td><td><b>{item.recommendedOrderPcs.toLocaleString('en-IN')} PCS</b></td><td><span className={`analysis-status ${item.status === 'Healthy' ? 'healthy' : item.status === 'No recent usage' ? 'no-usage' : 'needs-order'}`}>{item.status}</span></td>
+                                </tr>
+                              ))}
+                              {!visibleSummaryRows.length && <tr><td colSpan="10" className="empty">Is filter me koi product nahi hai.</td></tr>}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Mobile Expandable Order Cards */}
+                        <div className="mobile-only-cards v-card-list">
+                          {visibleSummaryRows.map((item) => {
+                            const isOpen = expandedSummaryId === item.id;
+                            const needsOrder = num(item.recommendedOrderPcs) > 0;
+                            return (
+                              <div key={item.id} className={`v-hist-card ${isOpen ? 'open' : ''}`}>
+                                <button
+                                  type="button"
+                                  className="v-hist-card-head"
+                                  onClick={() => setExpandedSummaryId(isOpen ? null : item.id)}
+                                >
+                                  <div className="v-hist-card-left">
+                                    <span className="v-hist-title">{item.name}</span>
+                                    <span className="v-hist-meta">{item.category || '—'} · Avail: {num(item.availablePcs)} PCS</span>
+                                  </div>
+                                  <div className="v-hist-card-right">
+                                    <span className={`v-stock-badge ${needsOrder ? 'low' : 'ok'}`}>
+                                      {needsOrder ? `Order ${Math.ceil(num(item.recommendedOrderPcs))}` : item.status}
+                                    </span>
+                                  </div>
+                                </button>
+                                {isOpen && (
+                                  <div className="v-hist-card-body">
+                                    <div className="v-expand-grid">
+                                      <div><span>Out This Month</span><strong>{item.monthUsePcs.toLocaleString('en-IN')} PCS</strong></div>
+                                      <div><span>Avg / Month</span><strong>{Math.ceil(item.averageMonthlyUse).toLocaleString('en-IN')} PCS</strong></div>
+                                      <div><span>Minimum PCS</span><strong>{item.minimumStockPcs.toLocaleString('en-IN')} PCS</strong></div>
+                                      <div><span>Target Stock</span><strong>{item.targetStockPcs.toLocaleString('en-IN')} PCS</strong></div>
+                                      <div><span>History Used</span><strong>{item.effectiveMonths ? `${item.effectiveMonths}/${smartAnalysis.historyMonths} mo` : 'No recent use'}</strong></div>
+                                      <div><span>Status</span><strong>{item.status}</strong></div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                          {!visibleSummaryRows.length && <p className="empty-state">Is filter me koi product nahi hai.</p>}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </section>
               </>
             )}
@@ -3448,6 +3703,103 @@ const printReport = () => {
             )}
           </>
         )}
+
+        {page === 'reports' && (() => {
+          const inRows = data.entries.filter((item) => {
+            const d = localDateKey(item.createdAt);
+            if (reportFromDate && d < reportFromDate) return false;
+            if (reportToDate && d > reportToDate) return false;
+            return true;
+          });
+          const outRows = data.outs.filter((item) => {
+            const d = localDateKey(item.createdAt);
+            if (reportFromDate && d < reportFromDate) return false;
+            if (reportToDate && d > reportToDate) return false;
+            return true;
+          });
+          const ledgerInBoxes = inRows.reduce((s, r) => s + num(r.boxes), 0);
+          const ledgerInUnits = inRows.reduce((s, r) => s + num(r.pcs) * num(r.boxes) + num(r.partialPcs), 0);
+          const ledgerInValue = inRows.reduce((s, r) => s + (num(r.pcs) * num(r.boxes) + num(r.partialPcs)) * num(r.price), 0);
+          const ledgerOutBoxes = outRows.filter((r) => r.mode !== 'open-box').reduce((s, r) => s + num(r.boxes), 0);
+          const ledgerOutOpenPcs = outRows.filter((r) => r.mode === 'open-box').reduce((s, r) => s + num(r.quantityPcs ?? r.boxes), 0);
+
+          const partyMap = new Map();
+          for (const item of stock) {
+            const party = item.supplier || 'No Party';
+            const cur = partyMap.get(party) || { party, products: 0, boxes: 0, pcs: 0, value: 0 };
+            cur.products += 1;
+            cur.boxes += num(item.available);
+            cur.pcs += num(item.availablePcs);
+            cur.value += num(item.availableAmount);
+            partyMap.set(party, cur);
+          }
+          const partySummary = [...partyMap.values()].sort((a, b) => b.value - a.value);
+
+          return (
+            <>
+              <section className="panel">
+                <div className="panel-heading">
+                  <h2>Date-range Stock In / Out Ledger</h2>
+                  <span className="muted">{inRows.length + outRows.length} entries</span>
+                </div>
+                <div className="history-date-filter">
+                  <label>
+                    From Date
+                    <input type="date" value={reportFromDate} onChange={(e) => setReportFromDate(e.target.value)} />
+                  </label>
+                  <label>
+                    To Date
+                    <input type="date" value={reportToDate} onChange={(e) => setReportToDate(e.target.value)} />
+                  </label>
+                  {(reportFromDate || reportToDate) && (
+                    <button type="button" className="history-clear-date" onClick={() => { setReportFromDate(''); setReportToDate(''); }}>
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="v-summary-strip">
+                  <div><span>Stock In Entries</span><strong>{inRows.length}</strong></div>
+                  <div><span>In Boxes / Units</span><strong>{ledgerInBoxes} / {ledgerInUnits}</strong></div>
+                  <div><span>In Value</span><strong>{money(ledgerInValue)}</strong></div>
+                  <div><span>Out Boxes</span><strong>{ledgerOutBoxes}</strong></div>
+                  <div><span>Open Box Out PCS</span><strong>{ledgerOutOpenPcs}</strong></div>
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-heading">
+                  <h2>Supplier-wise Stock Value</h2>
+                  <span className="muted">{partySummary.length} parties</span>
+                </div>
+                <div className="table-scroll">
+                  <table className="v-compact-table">
+                    <thead>
+                      <tr>
+                        <th>Party / Supplier</th>
+                        <th>Items</th>
+                        <th>Available Boxes</th>
+                        <th>Available PCS</th>
+                        <th>Stock Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {partySummary.map((row) => (
+                        <tr key={row.party}>
+                          <td className="v-cell-main">{row.party}</td>
+                          <td className="v-num">{row.products}</td>
+                          <td className="v-num">{row.boxes}</td>
+                          <td className="v-num">{row.pcs.toLocaleString('en-IN')}</td>
+                          <td className="v-num"><strong>{money(row.value)}</strong></td>
+                        </tr>
+                      ))}
+                      {!partySummary.length && <tr><td colSpan="5" className="empty">Koi stock data nahi hai.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          );
+        })()}
 
         {/* PRINT-ONLY REPORT */}
 

@@ -2118,3 +2118,232 @@ table tbody tr:hover {
 footer {
   color: var(--v-ink-muted) !important;
 }
+
+/* =====================================================================
+   BATCH 3: GLOBAL MEDIUM FONT + COMPACT STOCK IN/OUT + PREVIEW/SUMMARY
+   ===================================================================== */
+
+/* Balanced Medium Typography & Tighter Spacing App-Wide */
+.main-content {
+  padding: 18px 20px !important;
+  gap: 14px !important;
+}
+
+.topbar h1 {
+  font-size: clamp(22px, 2.4vw, 26px) !important;
+}
+
+.panel {
+  padding: 16px 18px !important;
+  margin-bottom: 14px !important;
+}
+
+.panel h2 {
+  font-size: 19px !important;
+  padding-bottom: 8px !important;
+  margin-bottom: 12px !important;
+}
+
+.panel-heading h2 {
+  padding-bottom: 0 !important;
+  margin-bottom: 0 !important;
+}
+
+.stat-card strong,
+.stat strong {
+  font-size: 22px !important;
+}
+
+table th {
+  font-size: 10.5px !important;
+  padding: 9px 10px !important;
+}
+
+table td {
+  font-size: 13px !important;
+  padding: 9px 10px !important;
+}
+
+/* Compact Stock In / Out Form */
+.ops-compact-panel {
+  padding: 14px 16px !important;
+  margin-bottom: 12px !important;
+}
+
+.ops-compact-panel h2 {
+  font-size: 18px !important;
+  margin-bottom: 10px !important;
+  padding-bottom: 6px !important;
+}
+
+.ops-compact-panel .form-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 9px 11px !important;
+}
+
+.ops-compact-panel .form-grid label {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  color: var(--v-ink-soft) !important;
+  gap: 4px !important;
+}
+
+.ops-compact-panel .form-grid input,
+.ops-compact-panel .form-grid select {
+  font-size: 13px !important;
+  padding: 7px 10px !important;
+  min-height: 35px !important;
+  border-radius: 8px !important;
+}
+
+.ops-compact-panel .form-grid button {
+  min-height: 36px !important;
+  padding: 7px 15px !important;
+  font-size: 13px !important;
+}
+
+.ops-compact-panel .form-grid .stock-in-openbox-toggle {
+  grid-column: 1 / -1;
+  justify-self: start;
+  display: inline-flex !important;
+  align-items: center;
+  gap: 7px !important;
+  padding: 5px 11px !important;
+  background: var(--v-surface-soft) !important;
+  border: 1px solid var(--v-border) !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  color: var(--v-blue-deep) !important;
+  margin-top: 2px;
+}
+
+.ops-compact-panel .product-auto-details {
+  padding: 8px 11px !important;
+  gap: 6px 12px !important;
+  background: linear-gradient(135deg, #f3f8fd 0%, #eaf2fb 100%) !important;
+  border: 1px solid var(--v-border) !important;
+  border-left: 3px solid var(--v-brass) !important;
+  border-radius: 10px !important;
+}
+
+.ops-compact-panel .product-auto-details small {
+  font-size: 10px !important;
+  color: var(--v-ink-muted) !important;
+}
+
+.ops-compact-panel .product-auto-details b {
+  font-size: 12.5px !important;
+  color: var(--v-blue-deep) !important;
+}
+
+.ops-compact-panel .calculation {
+  padding: 9px 11px !important;
+  gap: 8px 12px !important;
+}
+
+.ops-compact-panel .calculation strong {
+  font-size: 14px !important;
+}
+
+/* Bulk Upload Preview Card */
+.v-bulk-preview {
+  margin-top: 14px;
+  padding: 14px;
+  background: var(--v-surface-soft);
+  border: 1px solid var(--v-blue);
+  border-radius: 12px;
+  box-shadow: var(--v-shadow-sm);
+}
+
+.v-bulk-preview h3 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--v-blue-deep);
+}
+
+/* Master Filter Row */
+.v-master-filters {
+  margin: 10px 0 12px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+/* Smart Summary WhatsApp Toolbar */
+.v-summary-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.v-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.v-wa-btn {
+  border: 1px solid #1e6b4f;
+  background: linear-gradient(180deg, #2b8a67 0%, #1f6d50 100%);
+  color: #ffffff;
+  border-radius: 8px;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(31, 109, 80, 0.22);
+}
+
+.v-wa-btn:hover {
+  background: linear-gradient(180deg, #257a5b 0%, #1a5c44 100%);
+}
+
+/* Backup safety badge */
+.v-backup-badge {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--v-blue-deep) !important;
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .ops-compact-panel .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .main-content {
+    padding: 12px 10px !important;
+    gap: 10px !important;
+  }
+
+  .panel {
+    padding: 12px !important;
+  }
+
+  .panel h2 {
+    font-size: 17px !important;
+  }
+
+  .ops-compact-panel {
+    padding: 12px !important;
+  }
+
+  .ops-compact-panel .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px 9px !important;
+  }
+
+  .ops-compact-panel .form-grid > label:first-child,
+  .ops-compact-panel .form-grid > .wide,
+  .ops-compact-panel .form-grid > button[type="submit"],
+  .ops-compact-panel .form-grid > button:last-child {
+    grid-column: 1 / -1;
+  }
+}
