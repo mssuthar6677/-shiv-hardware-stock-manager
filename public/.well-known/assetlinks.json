@@ -2,7 +2,7 @@
       "relation": ["delegate_permission/common.handle_all_urls"],
       "target": {
         "namespace": "android_app",
-        "package_name": "app.netlify.shivhardware_stock.twa",
-        "sha256_cert_fingerprints": ["EE:0A:22:18:5A:77:73:1B:3D:86:DC:16:82:7B:EA:7C:77:A9:5D:DE:F9:03:B7:FB:E5:5A:3A:E6:FC:41:67:CD"]
+        "package_name": "app.vercel.shiv_hardware_stock_manager.twa",
+        "sha256_cert_fingerprints": ["EA:67:EB:04:FC:65:18:1D:7D:53:15:9B:8A:0D:70:97:54:EB:A5:2D:D7:99:9C:BF:3C:47:7A:F0:86:F2:52:1F"]
       }
     }]
