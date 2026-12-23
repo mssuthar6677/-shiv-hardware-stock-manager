@@ -115,6 +115,7 @@ function normalizeProduct(product) {
       unit: '',
       pcsPerBox: 0,
       openBoxAllowed: false,
+      minBoxes: 0,
     };
   }
 
@@ -127,6 +128,7 @@ function normalizeProduct(product) {
     unit: product?.unit || '',
     pcsPerBox: Math.max(0, num(product?.pcsPerBox)),
     openBoxAllowed: Boolean(product?.openBoxAllowed),
+    minBoxes: Math.max(0, num(product?.minBoxes)),
   };
 }
 
@@ -194,6 +196,12 @@ export default function App() {
   const [token, setToken] = useState(
     () => sessionStorage.getItem('shiv_token') || ''
   );
+  const [userRole, setUserRole] = useState(
+    () => sessionStorage.getItem('shiv_role') || 'owner'
+  );
+  const isStaff = userRole === 'staff';
+  const [auditCounts, setAuditCounts] = useState({});
+  const [auditSearch, setAuditSearch] = useState('');
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -309,6 +317,8 @@ const [out, setOut] = useState({
 
   const logout = useCallback(() => {
     sessionStorage.removeItem('shiv_token');
+    sessionStorage.removeItem('shiv_role');
+    setUserRole('owner');
     setToken('');
     setData(EMPTY);
     setNotice('Logout ho gaya');
@@ -409,7 +419,14 @@ const [out, setOut] = useState({
         // Ignore if browser does not support or blocks Credential Management API
       }
 
+      const nextRole = result.role === 'staff' ? 'staff' : 'owner';
       sessionStorage.setItem('shiv_token', result.token);
+      sessionStorage.setItem('shiv_role', nextRole);
+      setUserRole(nextRole);
+      if (nextRole === 'staff') {
+        setPage('operations');
+        setOperationTab('out');
+      }
       await new Promise((resolve) => window.setTimeout(resolve, 150));
       setToken(result.token);
       setPassword('');
@@ -721,6 +738,67 @@ const [out, setOut] = useState({
     await save({ ...data, products }, `${product.name}: Open Box ${allowed ? 'permission on' : 'permission off'}`);
   }
 
+  async function setProductMinBoxes(product, value) {
+    const minBoxes = Math.max(0, Math.floor(num(value)));
+    const savedProducts = data.products.map(normalizeProduct);
+    const existing = savedProducts.find((item) => item.name.toLowerCase() === product.name.toLowerCase());
+    const updated = existing
+      ? { ...existing, minBoxes }
+      : { ...product, minBoxes };
+    const products = existing
+      ? savedProducts.map((item) => item.name.toLowerCase() === product.name.toLowerCase() ? updated : item)
+      : [...savedProducts, updated];
+    await save({ ...data, products }, `${product.name}: Min alert ${minBoxes > 0 ? `${minBoxes} Box` : 'default'} set.`);
+  }
+
+  async function applyAuditAdjustment(item, countedBoxes) {
+    const diff = countedBoxes - item.available;
+    if (diff === 0) return;
+    if (diff > 0) {
+      const entry = {
+        id: makeId(),
+        product: item.product,
+        category: item.category || '',
+        supplier: item.supplier || '',
+        unit: item.unit || 'PCS',
+        boxes: diff,
+        pcs: item.pcsPerBox || 1,
+        partialPcs: 0,
+        price: num(item.price),
+        note: `Physical Audit Adjustment (Counted: ${countedBoxes}, System: ${item.available})`,
+        createdAt: new Date().toISOString(),
+      };
+      const ok = await save({ ...data, entries: [...data.entries, entry] }, `${item.product}: +${diff} Box audit adjustment saved.`);
+      if (ok) {
+        setAuditCounts((prev) => {
+          const next = { ...prev };
+          delete next[item.key];
+          return next;
+        });
+      }
+    } else {
+      const outBoxes = Math.abs(diff);
+      const record = {
+        id: makeId(),
+        product: item.product,
+        supplier: item.supplier || '',
+        staffName: 'Audit',
+        boxes: outBoxes,
+        mode: 'boxes',
+        note: `Physical Audit Adjustment (Counted: ${countedBoxes}, System: ${item.available})`,
+        createdAt: new Date().toISOString(),
+      };
+      const ok = await save({ ...data, outs: [...data.outs, record] }, `${item.product}: −${outBoxes} Box audit adjustment saved.`);
+      if (ok) {
+        setAuditCounts((prev) => {
+          const next = { ...prev };
+          delete next[item.key];
+          return next;
+        });
+      }
+    }
+  }
+
   const openBoxProducts = useMemo(
     () => productList.filter((item) => item.openBoxAllowed),
     [productList]
@@ -853,8 +931,12 @@ const [out, setOut] = useState({
         batch.incomingPcs - batch.outgoingPcs;
       const availableBoxes = Math.floor(Math.max(0, availablePcs) / batch.pcsPerBox);
 
+      const masterMeta = productList.find(
+        (p) => p.name.toLowerCase() === String(batch.product || '').toLowerCase()
+      );
       return {
         ...batch,
+        minBoxes: Math.max(0, num(masterMeta?.minBoxes)),
         available: Math.min(available, availableBoxes),
         availablePcs,
         loosePcs: Math.max(0, availablePcs) % batch.pcsPerBox,
@@ -2044,14 +2126,20 @@ const smartAnalysis = useMemo(() => {
     );
   }
 
-  const nav = [
-    ['dashboard', 'Overview'],
-    ['operations', 'Stock Operations'],
-    ['inventory', 'Inventory'],
-    ['masters', 'Products'],
-    ['reports', 'Reports'],
-    ['backup', 'Backup'],
-  ];
+  const nav = isStaff
+    ? [
+        ['dashboard', 'Overview'],
+        ['operations', 'Stock Out'],
+        ['inventory', 'Inventory'],
+      ]
+    : [
+        ['dashboard', 'Overview'],
+        ['operations', 'Stock Operations'],
+        ['inventory', 'Inventory'],
+        ['masters', 'Products'],
+        ['reports', 'Reports'],
+        ['backup', 'Backup'],
+      ];
 
   // --------------------
   // MAIN LAYOUT
@@ -2171,14 +2259,14 @@ const printReport = () => {
 
         {page === 'operations' && (
           <div className="tabs app-section-tabs" role="tablist" aria-label="Stock operations">
-            {[["in", "Stock In"], ["out", "Stock Out"], ["bulk", "Bulk Upload"]].map(([key, label]) => (
+            {(isStaff ? [["out", "Stock Out"]] : [["in", "Stock In"], ["out", "Stock Out"], ["bulk", "Bulk Upload"]]).map(([key, label]) => (
               <button type="button" role="tab" aria-selected={operationTab === key} className={operationTab === key ? 'selected' : ''} key={key} onClick={() => { setOperationTab(key); setNotice(''); }}>{label}</button>
             ))}
           </div>
         )}
         {page === 'inventory' && (
           <div className="tabs app-section-tabs" role="tablist" aria-label="Inventory views">
-            {[["stock", "Current Stock"], ["history", "History"], ["summary", "Smart Summary"]].map(([key, label]) => (
+            {(isStaff ? [["stock", "Current Stock"], ["history", "History"]] : [["stock", "Current Stock"], ["history", "History"], ["summary", "Smart Summary"], ["audit", "Stock Audit"]]).map(([key, label]) => (
               <button type="button" role="tab" aria-selected={inventoryTab === key} className={inventoryTab === key ? 'selected' : ''} key={key} onClick={() => { setInventoryTab(key); setNotice(''); }}>{label}</button>
             ))}
           </div>
@@ -2231,13 +2319,13 @@ const printReport = () => {
                   </div>
 
                   <StockTable
-                    onQuickIn={quickStockIn}
+                    showPrice={!isStaff}
+                    onQuickIn={isStaff ? undefined : quickStockIn}
                     onQuickOut={quickStockOut}
-                    rows={stock.filter(
-                      (item) =>
-                        item.available > 0 &&
-                        item.available <= 5
-                    )}
+                    rows={stock.filter((item) => {
+                      const threshold = num(item.minBoxes) > 0 ? num(item.minBoxes) : 5;
+                      return item.available > 0 && item.available <= threshold;
+                    })}
                   />
                 </section>
               </div>
@@ -2677,11 +2765,11 @@ const printReport = () => {
                 </div>
 
                 <StockTable
-                    onQuickIn={quickStockIn}
+                    onQuickIn={isStaff ? undefined : quickStockIn}
                     onQuickOut={quickStockOut}
   rows={filteredStock}
   showParty={true}
-  showPrice={true}
+  showPrice={!isStaff}
 />
               </section>
             )}
@@ -2872,8 +2960,8 @@ const printReport = () => {
                                   </td>
                                   <td className="v-num">{money(item.price)}</td>
                                   <td className="v-actions-cell">
-                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>
-                                    <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑</button>
+                                    {!isStaff && <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>}
+                                    {!isStaff && <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑</button>}
                                   </td>
                                 </tr>
                               );
@@ -2919,8 +3007,8 @@ const printReport = () => {
                                     )}
                                   </div>
                                   <div className="v-card-actions">
-                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>
-                                    <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑 Delete</button>
+                                    {!isStaff && <button type="button" className="history-edit-btn" onClick={() => startEditStockIn(item)}>✏️ Edit</button>}
+                                    {!isStaff && <button type="button" className="history-delete-btn" onClick={() => deleteEntry(item)}>🗑 Delete</button>}
                                   </div>
                                 </div>
                               )}
@@ -2965,8 +3053,8 @@ const printReport = () => {
                                   </td>
                                   <td className="v-note-cell">{item.note || '—'}</td>
                                   <td className="v-actions-cell">
-                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>
-                                    <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑</button>
+                                    {!isStaff && <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>}
+                                    {!isStaff && <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑</button>}
                                   </td>
                                 </tr>
                               );
@@ -3011,8 +3099,8 @@ const printReport = () => {
                                     )}
                                   </div>
                                   <div className="v-card-actions">
-                                    <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>
-                                    <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑 Delete</button>
+                                    {!isStaff && <button type="button" className="history-edit-btn" onClick={() => startEditStockOut(item)}>✏️ Edit</button>}
+                                    {!isStaff && <button type="button" className="history-delete-btn" onClick={() => deleteOut(item)}>🗑 Delete</button>}
                                   </div>
                                 </div>
                               )}
@@ -3040,6 +3128,97 @@ const printReport = () => {
                       )}
                     </div>
                   )}
+                </section>
+              );
+            })()}
+
+            {/* PHYSICAL STOCK AUDIT */}
+            {!isStaff && page === 'inventory' && inventoryTab === 'audit' && (() => {
+              const q = auditSearch.trim().toLowerCase();
+              const auditRows = stock.filter((item) => {
+                if (!q) return true;
+                return [item.product, item.category, item.supplier].filter(Boolean).join(' ').toLowerCase().includes(q);
+              });
+              return (
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Physical Stock Audit</h2>
+                      <p className="muted">Godown me gina hua actual Box dalein — difference (+ / −) turant dikhega aur 1 click me adjust hoga.</p>
+                    </div>
+                    <span className="muted">{auditRows.length} items</span>
+                  </div>
+                  <div className="filters v-master-filters">
+                    <input
+                      type="text"
+                      placeholder="Search product, category, party…"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                    />
+                  </div>
+                  <div className="table-scroll">
+                    <table className="v-compact-table">
+                      <thead>
+                        <tr>
+                          <th>Product</th>
+                          <th>System Boxes</th>
+                          <th>Actual Counted</th>
+                          <th>Difference</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditRows.map((item) => {
+                          const raw = auditCounts[item.key];
+                          const hasVal = raw !== undefined && raw !== '';
+                          const counted = hasVal ? Math.max(0, Math.floor(num(raw))) : null;
+                          const diff = hasVal ? counted - item.available : null;
+                          return (
+                            <tr key={item.key}>
+                              <td>
+                                <div className="v-cell-main">{item.product}</div>
+                                <div className="v-cell-sub">{item.category || '—'} · {item.supplier || 'No party'}</div>
+                              </td>
+                              <td className="v-num"><strong>{item.available} Box</strong></td>
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  className="v-minbox-input"
+                                  placeholder="Count"
+                                  value={raw ?? ''}
+                                  onChange={(e) => setAuditCounts((prev) => ({ ...prev, [item.key]: e.target.value }))}
+                                />
+                              </td>
+                              <td>
+                                {diff === null ? (
+                                  <span className="muted">—</span>
+                                ) : diff === 0 ? (
+                                  <span className="v-stock-badge ok">Match</span>
+                                ) : (
+                                  <span className={`v-stock-badge ${diff > 0 ? 'ok' : 'low'}`}>
+                                    {diff > 0 ? `+${diff} Extra` : `${diff} Short`}
+                                  </span>
+                                )}
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="v-quick-btn in"
+                                  disabled={busy || diff === null || diff === 0}
+                                  onClick={() => applyAuditAdjustment(item, counted)}
+                                >
+                                  Adjust
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!auditRows.length && <tr><td colSpan="5" className="empty">Koi stock item nahi mila.</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
               );
             })()}
@@ -3201,6 +3380,7 @@ const printReport = () => {
             <th>Unit</th>
             <th>PCS / Box</th>
             <th>Default Price</th>
+            <th>Min Box Alert</th>
             <th>Open Box permission</th>
             <th></th>
           </tr>
@@ -3215,6 +3395,21 @@ const printReport = () => {
               <td>{item.unit || 'PCS'}</td>
               <td>{item.pcsPerBox || '—'}</td>
               <td>{money(item.price)}</td>
+              <td>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  className="v-minbox-input"
+                  defaultValue={item.minBoxes || ''}
+                  placeholder="Auto"
+                  onBlur={(event) => {
+                    const nextVal = Math.max(0, Math.floor(num(event.target.value)));
+                    if (nextVal !== num(item.minBoxes)) setProductMinBoxes(item, nextVal);
+                  }}
+                  disabled={busy}
+                />
+              </td>
               <td>
                 <label className="price-toggle">
                   <input type="checkbox" checked={item.openBoxAllowed} onChange={(event) => setProductOpenBoxPermission(item, event.target.checked)} disabled={busy} />
@@ -3801,6 +3996,93 @@ const printReport = () => {
           );
         })()}
 
+        {!isStaff && page === 'reports' && (() => {
+          const nowMs = Date.now();
+          const dayMs = 24 * 60 * 60 * 1000;
+          const out60 = new Map();
+          const lastOutByProduct = new Map();
+          for (const o of data.outs) {
+            const t = new Date(o.createdAt).getTime();
+            const prod = o.product || '';
+            if (!prod) continue;
+            if (!Number.isNaN(t)) {
+              const prev = lastOutByProduct.get(prod) || 0;
+              if (t > prev) lastOutByProduct.set(prod, t);
+              if (nowMs - t <= 60 * dayMs) {
+                const qtyPcs = o.mode === 'open-box'
+                  ? num(o.quantityPcs ?? o.boxes)
+                  : num(o.boxes) * num(productList.find((p) => p.name === prod)?.pcsPerBox || 1);
+                out60.set(prod, (out60.get(prod) || 0) + qtyPcs);
+              }
+            }
+          }
+          const fastMoving = [...out60.entries()]
+            .map(([product, pcs]) => ({ product, pcs }))
+            .sort((a, b) => b.pcs - a.pcs)
+            .slice(0, 15);
+
+          const deadStock = stock
+            .filter((item) => {
+              if (item.availablePcs <= 0) return false;
+              const lastT = lastOutByProduct.get(item.product) || 0;
+              return !lastT || (nowMs - lastT > 90 * dayMs);
+            })
+            .sort((a, b) => num(b.availableAmount) - num(a.availableAmount));
+          const deadValue = deadStock.reduce((s, item) => s + num(item.availableAmount), 0);
+
+          return (
+            <>
+              <section className="panel">
+                <div className="panel-heading">
+                  <h2>Fast-Moving Items (Last 60 Days)</h2>
+                  <span className="muted">Top {fastMoving.length} products</span>
+                </div>
+                <div className="table-scroll">
+                  <table className="v-compact-table">
+                    <thead><tr><th>#</th><th>Product</th><th>Stock Out (60 Days)</th></tr></thead>
+                    <tbody>
+                      {fastMoving.map((row, idx) => (
+                        <tr key={row.product}>
+                          <td className="v-num">{idx + 1}</td>
+                          <td className="v-cell-main">{row.product}</td>
+                          <td className="v-num"><span className="v-qty-pill in">{row.pcs.toLocaleString('en-IN')} PCS</span></td>
+                        </tr>
+                      ))}
+                      {!fastMoving.length && <tr><td colSpan="3" className="empty">Pichhle 60 din me koi Stock Out nahi hai.</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Dead Stock Alert (No Out in 90 Days)</h2>
+                    <p className="muted">Locked Stock Value: <strong>{money(deadValue)}</strong></p>
+                  </div>
+                  <span className="muted">{deadStock.length} items</span>
+                </div>
+                <div className="table-scroll">
+                  <table className="v-compact-table">
+                    <thead><tr><th>Product</th><th>Party</th><th>Available</th><th>Locked Value</th></tr></thead>
+                    <tbody>
+                      {deadStock.map((item) => (
+                        <tr key={item.key}>
+                          <td className="v-cell-main">{item.product}</td>
+                          <td>{item.supplier || '—'}</td>
+                          <td className="v-num">{item.available} Box ({item.availablePcs} PCS)</td>
+                          <td className="v-num"><span className="v-stock-badge low">{money(item.availableAmount)}</span></td>
+                        </tr>
+                      ))}
+                      {!deadStock.length && <tr><td colSpan="4" className="empty">Koi dead stock nahi mila!</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          );
+        })()}
+
         {/* PRINT-ONLY REPORT */}
 
         <section className="print-area">
@@ -4298,7 +4580,7 @@ const printReport = () => {
                 </thead>
                 <tbody>
                   {rows.map((item) => {
-                    const isLow = item.available <= 2;
+                    const isLow = num(item.minBoxes) > 0 ? item.available <= num(item.minBoxes) : item.available <= 2;
                     return (
                       <tr key={item.key}>
                         <td>
@@ -4329,7 +4611,7 @@ const printReport = () => {
                           </td>
                         )}
                         <td className="v-actions-cell">
-                          <button type="button" className="v-quick-btn in" onClick={() => onQuickIn && onQuickIn(item)}>+ In</button>
+                          {onQuickIn && <button type="button" className="v-quick-btn in" onClick={() => onQuickIn(item)}>+ In</button>}
                           <button type="button" className="v-quick-btn out" onClick={() => onQuickOut && onQuickOut(item)}>− Out</button>
                         </td>
                       </tr>
@@ -4342,7 +4624,7 @@ const printReport = () => {
             {/* Mobile Expandable Cards */}
             <div className="mobile-only-cards v-card-list">
               {rows.map((item) => {
-                const isLow = item.available <= 2;
+                const isLow = num(item.minBoxes) > 0 ? item.available <= num(item.minBoxes) : item.available <= 2;
                 const isOpen = expandedStockKey === item.key;
                 return (
                   <div key={item.key} className={`v-hist-card ${isOpen ? 'open' : ''}`}>
@@ -4376,7 +4658,7 @@ const printReport = () => {
                           {showPrice && <div><span>PCS Rate</span><strong>{money(item.price)}</strong></div>}
                         </div>
                         <div className="v-card-actions">
-                          <button type="button" className="v-quick-btn in" onClick={() => onQuickIn && onQuickIn(item)}>+ Stock In</button>
+                          {onQuickIn && <button type="button" className="v-quick-btn in" onClick={() => onQuickIn(item)}>+ Stock In</button>}
                           <button type="button" className="v-quick-btn out" onClick={() => onQuickOut && onQuickOut(item)}>− Stock Out</button>
                         </div>
                       </div>

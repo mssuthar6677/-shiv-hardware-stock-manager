@@ -2347,3 +2347,23 @@ table td {
     grid-column: 1 / -1;
   }
 }
+
+/* Batch 4: Audit & Min Box Input */
+.v-minbox-input {
+  width: 78px !important;
+  min-width: 68px;
+  padding: 5px 8px !important;
+  font-size: 13px !important;
+  border: 1px solid var(--v-border) !important;
+  border-radius: 7px !important;
+  background: #ffffff !important;
+  color: var(--v-ink) !important;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.v-minbox-input:focus {
+  border-color: var(--v-blue) !important;
+  box-shadow: 0 0 0 3px rgba(46, 95, 147, 0.14) !important;
+  outline: none !important;
+}

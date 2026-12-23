@@ -97,7 +97,9 @@ function getAuthConfig() {
       "LOGIN_USERNAME, LOGIN_PASSWORD and AUTH_SECRET are required"
     );
   }
-  return { LOGIN_USERNAME, LOGIN_PASSWORD, AUTH_SECRET };
+  const STAFF_USERNAME = process.env.STAFF_USERNAME || "";
+  const STAFF_PASSWORD = process.env.STAFF_PASSWORD || "";
+  return { LOGIN_USERNAME, LOGIN_PASSWORD, AUTH_SECRET, STAFF_USERNAME, STAFF_PASSWORD };
 }
 
 function safeEqual(a, b) {
@@ -360,19 +362,35 @@ export default async function handler(req, res) {
       return sendJson(res, 500, { error: "Server auth configuration error" });
     }
 
-    const { LOGIN_USERNAME, LOGIN_PASSWORD, AUTH_SECRET } = authConfig;
+    const { LOGIN_USERNAME, LOGIN_PASSWORD, AUTH_SECRET, STAFF_USERNAME, STAFF_PASSWORD } = authConfig;
     const { username, password } = body || {};
+    const u = username || "";
+    const p = password || "";
 
-    if (
-      !safeEqual(username || "", LOGIN_USERNAME) ||
-      !safeEqual(password || "", LOGIN_PASSWORD)
+    let role = null;
+    let resolvedUser = null;
+
+    if (safeEqual(u, LOGIN_USERNAME) && safeEqual(p, LOGIN_PASSWORD)) {
+      role = "owner";
+      resolvedUser = LOGIN_USERNAME;
+    } else if (
+      STAFF_USERNAME &&
+      STAFF_PASSWORD &&
+      safeEqual(u, STAFF_USERNAME) &&
+      safeEqual(p, STAFF_PASSWORD)
     ) {
+      role = "staff";
+      resolvedUser = STAFF_USERNAME;
+    }
+
+    if (!role) {
       return sendJson(res, 401, { error: "Invalid username or password" });
     }
 
     const token = signToken(
       {
-        username: LOGIN_USERNAME,
+        username: resolvedUser,
+        role,
         exp: Date.now() + 8 * 60 * 60 * 1000,
       },
       AUTH_SECRET
@@ -381,6 +399,7 @@ export default async function handler(req, res) {
     return sendJson(res, 200, {
       status: "ok",
       token,
+      role,
       expiresIn: 8 * 60 * 60,
     });
   }
@@ -402,6 +421,7 @@ export default async function handler(req, res) {
     return sendJson(res, 200, {
       status: "ok",
       username: auth.user.username,
+      role: auth.user.role || "owner",
     });
   }
 
@@ -442,6 +462,22 @@ export default async function handler(req, res) {
     const { changes } = body || {};
     if (!changes || typeof changes !== "object" || Array.isArray(changes)) {
       return sendJson(res, 400, { error: "Invalid changes" });
+    }
+
+    const isStaff = (auth.user.role || "owner") === "staff";
+    if (isStaff) {
+      const blockedEntity = ["entries", "products"].some((f) => {
+        const d = changes[f] || {};
+        return (d.upsert || []).length > 0 || (d.remove || []).length > 0;
+      });
+      const blockedNames = ["categories", "suppliers", "units"].some((f) => {
+        const d = changes[f] || {};
+        return (d.add || []).length > 0 || (d.remove || []).length > 0;
+      });
+      const blockedOutDelete = ((changes.outs || {}).remove || []).length > 0;
+      if (blockedEntity || blockedNames || blockedOutDelete) {
+        return sendJson(res, 403, { error: "Staff sirf Stock Out entry kar sakte hain." });
+      }
     }
 
     for (const field of ENTITY_FIELDS) {
@@ -521,6 +557,7 @@ export default async function handler(req, res) {
 
   // GET /api/data/backup
   if (method === "GET" && route === "/data/backup") {
+    if ((auth.user.role || "owner") === "staff") return sendJson(res, 403, { error: "Owner access required" });
     try {
       const result = await db.query(
         `SELECT entries, outs, categories, products, suppliers, units
@@ -550,6 +587,7 @@ export default async function handler(req, res) {
 
   // POST /api/data/restore
   if (method === "POST" && route === "/data/restore") {
+    if ((auth.user.role || "owner") === "staff") return sendJson(res, 403, { error: "Owner access required" });
     let body;
     try {
       body = await readJsonBody(req);
@@ -599,6 +637,7 @@ export default async function handler(req, res) {
 
   // GET /api/data/restore/undo-available
   if (method === "GET" && route === "/data/restore/undo-available") {
+    if ((auth.user.role || "owner") === "staff") return sendJson(res, 403, { error: "Owner access required" });
     try {
       const result = await db.query(
         "SELECT EXISTS (SELECT 1 FROM app_data_backups) AS available"
@@ -614,6 +653,7 @@ export default async function handler(req, res) {
 
   // POST /api/data/restore/undo
   if (method === "POST" && route === "/data/restore/undo") {
+    if ((auth.user.role || "owner") === "staff") return sendJson(res, 403, { error: "Owner access required" });
     const client = await db.connect();
     try {
       await client.query("BEGIN");
@@ -653,6 +693,7 @@ export default async function handler(req, res) {
 
   // PUT /api/data
   if (method === "PUT" && route === "/data") {
+    if ((auth.user.role || "owner") === "staff") return sendJson(res, 403, { error: "Owner access required" });
     let body;
     try {
       body = await readJsonBody(req);
